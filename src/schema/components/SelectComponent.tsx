@@ -1,3 +1,4 @@
+import {useFormControl} from '../form-scope';
 /**
  * SelectComponent - Dropdown select input with options list
  * @module schema/components/SelectComponent
@@ -6,18 +7,67 @@
  * issues with overflow/zIndex inside borderRadius containers.
  */
 
+import { emitChange } from './field-change';
+import { fieldModel, multipleChoices } from '../field-model';
 import React, { useCallback, useState } from 'react';
-import { SDKView, SDKText, SDKTouchableOpacity, SDKScrollView } from '../../adapters';
+import { SDKView, SDKTextInput, SDKText, SDKTouchableOpacity, SDKScrollView } from '../../adapters';
 import { i18n } from '../../i18n';
 import type { SchemaComponentProps } from '../../types';
 
-export const SelectComponent: React.FC<SchemaComponentProps> = ({ node, context }) => {
+export const SelectComponent: React.FC<SchemaComponentProps> = props =>
+  props.node.multiple ? <MultipleSelect {...props}/> : <SingleSelect {...props}/>;
+
+function MultipleSelect({node,context}:SchemaComponentProps) {
+  const formRef = useFormControl(node.id);
+  const [query,search]=useState('');
+  const key=fieldModel(node).key ?? '';
+  const ar=context.locale?.startsWith('ar');
+  const {text:color}=context.designTokens.colors;
+  const disabled=!!node.disabled && node.disabled!=='false';
+  const raw=node.optionsSource ? context.data[node.optionsSource.replace(/^\$data\./,'')] : node.options;
+  const m=multipleChoices(raw,context.state[key],query,node.selectionLimit);
+  const errors=context.validationErrors?.[node.id ?? ''] ?? context.validationErrors?.[key];
+  function change(next:string[]) {
+    if (!disabled && key) {
+      context.onStateChange(key,next);
+      emitChange(context,node.onChange,next);
+    }
+  }
+  if (raw==null) return null;
+  if (!m) return <SDKText accessibilityRole="alert">{ar?'تحقق من الخيارات':'Check option labels and IDs'}</SDKText>;
+  return <SDKView>
+    <SDKText style={{color}}>{node.label}</SDKText>
+    <SDKTextInput ref={formRef} style={{color,minHeight:48}} accessibilityLabel={node.label} editable={!disabled}
+      placeholder={node.placeholder || (ar?'بحث':'Search')} value={query} onChangeText={search}/>
+    {m.selected.length>0 && <SDKTouchableOpacity disabled={disabled} accessibilityRole="button"
+      style={{minHeight:48,justifyContent:'center'}} onPress={()=>change([])}>
+      <SDKText style={{color}}>{ar?'مسح':'Clear'} ({m.selected.length})</SDKText>
+    </SDKTouchableOpacity>}
+    <SDKScrollView nestedScrollEnabled style={{maxHeight:240}}>
+      {m.matches.map(opt=>{
+        const checked=m.selected.includes(opt.value), inactive=disabled||m.blocked(opt);
+        return <SDKTouchableOpacity accessibilityRole="checkbox" accessibilityLabel={opt.label}
+          accessibilityState={{checked,disabled:inactive}} disabled={inactive} key={opt.value}
+          onPress={()=>{if(!inactive) change(m.toggle(opt.value));}}
+          style={{minHeight:48,justifyContent:'center',opacity:inactive?0.5:1}}>
+          <SDKText style={{color}}>{checked?'☑ ':'☐ '}{opt.label}</SDKText>
+        </SDKTouchableOpacity>;
+      })}
+      {!m.matches.length && <SDKText style={{color}}>{ar?'لا توجد نتائج':'No matches'}</SDKText>}
+    </SDKScrollView>
+    {!!errors?.length && <SDKText accessibilityRole="alert">{errors.join(' ')}</SDKText>}
+  </SDKView>;
+}
+
+const SingleSelect: React.FC<SchemaComponentProps> = ({ node, context }) => {
+  const formRef = useFormControl(node.id);
   const [isOpen, setIsOpen] = useState(false);
 
   const options = node.options ?? [];
   const placeholder = node.placeholder ?? i18n.t('select.placeholder');
   const isDisabled = Boolean(node.disabled) && node.disabled !== 'false';
-  const currentValue = context.state[node.id ?? ''] as string | undefined;
+  const { key } = fieldModel(node);
+  const currentValue = context.state[key ?? ''] as string | undefined;
 
   const selectedOption = options.find((opt) => opt.value === currentValue);
   const displayText = selectedOption ? selectedOption.label : placeholder;
@@ -36,12 +86,11 @@ export const SelectComponent: React.FC<SchemaComponentProps> = ({ node, context 
 
   const handleSelect = useCallback(
     (value: string) => {
-      if (node.id) {
-        context.onStateChange(node.id, value);
-      }
+      if (key) context.onStateChange(key, value);
+      emitChange(context, node.onChange, value);
       setIsOpen(false);
     },
-    [node.id, context],
+    [key, node.onChange, context],
   );
 
   const triggerStyle: Record<string, unknown> = {
@@ -61,12 +110,12 @@ export const SelectComponent: React.FC<SchemaComponentProps> = ({ node, context 
   const trigger = React.createElement(
     SDKTouchableOpacity,
     {
-      onPress: handleToggle,
+      ref: formRef, onPress: handleToggle,
       disabled: isDisabled,
       activeOpacity: 0.7,
       style: triggerStyle,
       accessibilityRole: 'button' as const,
-      accessibilityLabel: `Select: ${displayText}`,
+      accessibilityLabel: node.label ? [node.label, displayText].join(', ') : displayText,
       accessibilityState: { expanded: isOpen, disabled: isDisabled },
     },
     React.createElement(
@@ -118,7 +167,7 @@ export const SelectComponent: React.FC<SchemaComponentProps> = ({ node, context 
             opacity: isOptionDisabled ? 0.5 : 1,
           },
           accessibilityRole: 'radio' as const,
-          accessibilityState: { selected: isSelected, disabled: isOptionDisabled },
+          accessibilityState: { selected: isSelected, checked: isSelected, disabled: isOptionDisabled },
           accessibilityLabel: option.label,
         },
         React.createElement(
@@ -161,7 +210,10 @@ export const SelectComponent: React.FC<SchemaComponentProps> = ({ node, context 
     {
       style: { flex: 1, minWidth: 100 },
     },
+    node.label ? React.createElement(SDKText, { style: { color: textColor, marginBottom: 6 } }, node.label) : null,
     ...children,
+    ...(context.validationErrors?.[node.id ?? key ?? ''] ?? []).map((error, i) =>
+      React.createElement(SDKText, { key: i, accessibilityRole: 'alert', style: { color: '#B91C1C' } }, error)),
   );
 };
 

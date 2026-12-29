@@ -261,6 +261,12 @@ class Parser {
 
   /** Entry point - parse full expression */
   parse(): unknown {
+    // A direct state binding is one checked lookup. Avoid a recursive parse and
+    // deadline failure that could substitute the template string for a typed value.
+    const [root,dot,key,end]=this.tokens;
+    if(this.tokens.length===4 && root.type==='IDENTIFIER' && root.value==='$state' &&
+       dot.type==='DOT' && key.type==='IDENTIFIER' && end.type==='EOF')
+      return this.safePropertyAccess(this.resolveIdentifier(root.value),key.value);
     const result = this.expression();
     if (this.current().type !== 'EOF') {
       throw SDKError.expression(

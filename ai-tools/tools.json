@@ -1,0 +1,982 @@
+[
+  {
+    "name": "find_features",
+    "description": "Discover app pages, native screens, APIs, components, actions, events, validation, capabilities and starters. Returns matching tools and runtime-only exclusions.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "surface": {
+          "type": "string",
+          "enum": [
+            "portal",
+            "marketplace",
+            "host",
+            "backend",
+            "components",
+            "actions",
+            "events",
+            "validation",
+            "capabilities",
+            "devices",
+            "starters",
+            "sections"
+          ]
+        },
+        "query": {
+          "default": "",
+          "type": "string",
+          "maxLength": 120
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "describe_component",
+    "description": "Return actual native and editor definitions, default node, valid parents and insertion policy. Review both definitions for legacy differences.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text",
+            "image",
+            "divider",
+            "inline_banner",
+            "badge",
+            "icon",
+            "loading",
+            "input",
+            "button",
+            "row",
+            "carousel",
+            "stack",
+            "stack_layer",
+            "action_bar",
+            "form",
+            "column",
+            "card",
+            "scroll",
+            "safe_area_view",
+            "spacer",
+            "repeater",
+            "data_region",
+            "collection_view",
+            "comparison_list",
+            "conditional",
+            "table",
+            "select",
+            "slider",
+            "range_selector",
+            "quantity_selector",
+            "segmented_control",
+            "radio_group",
+            "switch",
+            "checkbox",
+            "camera_view",
+            "barcode_scanner",
+            "messages",
+            "payment_result",
+            "document_viewer",
+            "media_player",
+            "code_display",
+            "location_picker",
+            "signature_capture",
+            "file_upload",
+            "chart",
+            "accordion",
+            "accordion_item",
+            "bottom_sheet",
+            "scan_frame",
+            "corner_brackets",
+            "face_guide",
+            "grid_overlay",
+            "crosshair",
+            "scan_line",
+            "bottom_tab_navigator",
+            "top_tab_navigator",
+            "stepper",
+            "step",
+            "calendar",
+            "time_slot",
+            "tab_pane"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "create_screen",
+    "description": "Create an importable unsigned screen with local preflight. Starter service paths are samples and block release.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "screenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "starter": {
+          "default": "blank",
+          "type": "string",
+          "enum": [
+            "blank",
+            "inbox",
+            "address",
+            "support",
+            "booking",
+            "catalog",
+            "directory",
+            "adaptive"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "screenId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "edit_screen",
+    "description": "Apply ordered operations to a copy of an unsigned v2 draft. Paths use /body/children/0, /then, /else and /template. Parent /body is the root. Index is the gap before moving. Configure replaces each supplied settings field. Returns an importable draft without saving.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "screen": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Unsigned schema or sdk-screen-export. Supply synthetic data only."
+        },
+        "screens": {
+          "description": "Module screen IDs used to check inline and navigation destinations",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "operations": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "insert"
+                  },
+                  "component": {
+                    "type": "string"
+                  },
+                  "props": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "parent": {
+                    "default": "/body",
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "branch": {
+                    "type": "string",
+                    "enum": [
+                      "then",
+                      "else"
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "component"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "section"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "parent": {
+                    "default": "/body",
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "branch": {
+                    "type": "string",
+                    "enum": [
+                      "then",
+                      "else"
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "move"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  },
+                  "parent": {
+                    "default": "/body",
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  },
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "branch": {
+                    "type": "string",
+                    "enum": [
+                      "then",
+                      "else"
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "update"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  },
+                  "props": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "props"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "remove"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^\\/body(?:\\/(?:children\\/\\d+|then|else|template))*$"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "const": "configure"
+                  },
+                  "settings": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "header": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "validation": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "actions": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "dataSources": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "onLoad": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "settings"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "description": "Insert editor components or sections, update properties and events, move, remove or configure screen settings. Section names: Statement reader, Captioned video, Audio lesson, Loyalty pass, Branch finder, Notification inbox, Support conversation, Contact and directions, Checkout and result, Verify identity, Delivery signature, Document attachment, Formatted text, Receipt and price summary, Receipt with action, Timeline and status tracker, Event history, Rating input, Rating display, Number field, Currency field, Phone field, Avatar, Identity row, Image gallery, Highlights carousel, Period selector, Remove with Undo, Action menu, Action dialog, Floating action, Offer banner, Top toolbar, Section heading, Summary card"
+        }
+      },
+      "required": [
+        "screen",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "validate_screen",
+    "description": "Run the SDK CLI screen validator, structural checks and release guards. Returns errors and warnings without executing actions or verifying signatures.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "screen": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Unsigned schema or sdk-screen-export. Supply synthetic data only."
+        },
+        "screens": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "screen"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "describe_action",
+    "description": "Show required arguments, callbacks, editable status and a schema example. Examples are illustrative and must be bound to the target app.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "share_link",
+            "call",
+            "open_directions",
+            "checkout",
+            "verify_identity",
+            "confirm",
+            "navigate",
+            "go_back",
+            "api_call",
+            "api_submit",
+            "update_state",
+            "emit_intent",
+            "validate",
+            "analytics",
+            "track_screen_view",
+            "track_interaction",
+            "show_loading",
+            "hide_loading",
+            "show_toast",
+            "run_action",
+            "media_pick",
+            "capture_camera"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "plan_actions",
+    "description": "Normalize action steps and show the first deferred continuation. No actions run. Supported actions include share_link, call, open_directions, checkout, verify_identity, confirm, navigate, go_back, api_call, api_submit, update_state, emit_intent, validate, analytics, track_screen_view, track_interaction, show_loading, hide_loading, show_toast, run_action, media_pick, capture_camera",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "steps": {
+          "minItems": 1,
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "check_host",
+    "description": "Check a screen against the SDK loader capability rules for a host, including inferred controls. This does not verify device permissions or authenticity.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "screen": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Unsigned schema or sdk-screen-export. Supply synthetic data only."
+        },
+        "supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Feature IDs supported by the target host. An empty list simulates a restricted host."
+        }
+      },
+      "required": [
+        "screen",
+        "supported"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "check_route",
+    "description": "Look up a backend route template. Matches method and service without sending requests. Pass parameter names rather than subscriber values.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string",
+          "enum": [
+            "platform",
+            "operator",
+            "identity"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "DELETE",
+            "PUT"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^\\/[a-zA-Z0-9._\\-/:]*$"
+        }
+      },
+      "required": [
+        "service",
+        "method",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "check_listing",
+    "description": "Preview public marketplace metadata locally using the backend listing resolver. Generate a filtered catalog link. Does not publish.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "category": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "icon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "category",
+            "description",
+            "icon"
+          ],
+          "additionalProperties": false
+        },
+        "overrides": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "icon": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "search": {
+          "default": "",
+          "type": "string"
+        },
+        "page": {
+          "default": 1,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "simulate_request",
+    "description": "Simulate a response, external app handoff, inbox acknowledgement or data region state locally, including empty, offline and refreshing. No credentials, network or state writes.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "handoff": {
+          "type": "string",
+          "enum": [
+            "opened",
+            "cancelled",
+            "copied",
+            "unavailable",
+            "unconfirmed",
+            "denied",
+            "invalid"
+          ]
+        },
+        "inbox": {
+          "type": "string",
+          "enum": [
+            "list",
+            "read",
+            "rejected",
+            "unconfirmed"
+          ]
+        },
+        "region": {
+          "type": "string",
+          "enum": [
+            "loading",
+            "refreshing",
+            "empty",
+            "ready",
+            "error",
+            "offline",
+            "staleError",
+            "staleOffline"
+          ]
+        },
+        "locale": {
+          "default": "en",
+          "type": "string",
+          "enum": [
+            "en",
+            "ar"
+          ]
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "method": {
+          "default": "GET",
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "compare_plans",
+    "description": "Validate stable plan IDs, apply search and category filters, and retain selected plans outside the filter. Omitting rows uses 1,000 synthetic plans.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "rows": {
+          "maxItems": 2000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "query": {
+          "default": "",
+          "type": "string"
+        },
+        "category": {
+          "default": "",
+          "type": "string"
+        },
+        "ids": {
+          "default": [],
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "arabic": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "prepare_screen_save",
+    "description": "Plan a create or revision-checked replacement against supplied draft metadata. Reports conflicts and suggests a new ID. Never saves.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "screen": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {},
+          "description": "Unsigned schema or sdk-screen-export. Supply synthetic data only."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "create",
+            "replace"
+          ]
+        },
+        "existing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "screenId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[a-zA-Z0-9_-]+$"
+              },
+              "revision": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "screenId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expectedRevision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "screen",
+        "mode",
+        "existing"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "validate_module",
+    "description": "Audit a local sdk-module-export, including identity, declared entry, duplicate screen IDs, navigation and host requirements. No signature, account, policy or deployed service checks.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "moduleExport": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sdk-module-export"
+            },
+            "module": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "screens": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "screenId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[a-zA-Z0-9_-]+$"
+                  },
+                  "schemaJson": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "screenId",
+                  "schemaJson"
+                ]
+              }
+            }
+          },
+          "required": [
+            "type",
+            "module",
+            "screens"
+          ]
+        },
+        "supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "moduleExport"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  }
+]

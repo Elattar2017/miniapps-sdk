@@ -49,7 +49,15 @@ export class ModuleTokenManager {
     this.log.info("ModuleTokenManager initialized");
   }
 
+  private disposed = false;
+  dispose(): void {
+    this.disposed = true;
+    for (const id of this.refreshTimers.keys()) this.stopRefreshTimer(id);
+    for (const id of this.tokenCache.keys()) this.invalidateToken(id);
+  }
+
   async acquireToken(manifest: ModuleManifest): Promise<ModuleTokenResult> {
+    if (this.disposed) return { acquired: false };
     // 1. Only acquire if manifest declares a factory URL and API domains
     if (!manifest.externalTokenFactoryURL) {
       return { acquired: false };
@@ -93,7 +101,7 @@ export class ModuleTokenManager {
         // skipAuth is NOT set — host authToken is sent as Authorization: Bearer header
       });
 
-      if (!response.ok) {
+      if (this.disposed || !response.ok) {
         return { acquired: false, error: "Factory returned HTTP " + response.status };
       }
 

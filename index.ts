@@ -16,6 +16,20 @@ export { RuntimeKernel } from './src/kernel/Kernel';
 export { useKernel } from './src/kernel/KernelContext';
 
 // Icon system (for host app customization)
+export type {SliderValue, MoneyValue, SavedInput, FieldFormat} from './src/schema/field-model';
+export {saveInput, displayInput} from './src/schema/field-model';
+export type { MapProvider, ForegroundLocation, LocationRequest } from './src/schema/location-picker';
+export type { Coordinates, Place } from './src/schema/field-model';
+export type { DocumentViewerAdapter, DocumentResolver, DocumentRequest, OpenDocument, PdfProps } from './src/schema/document-viewer';
+export type { MediaPlayerAdapter, PlaybackProps } from './src/schema/media-player';
+export type { HandoffHandler, HandoffRequest, HandoffStatus, HandoffTarget } from './src/schema/handoff';
+export { handoffLabel, handoffTarget } from './src/schema/handoff';
+export type { MessagingService, MessageScope, MessageRequest, ThreadMessage, OutgoingMessage, MessageBatch } from './src/schema/messages';
+export type { CheckoutProvider, CheckoutRequest, PaymentRequest, PaymentOutcome, PaymentStatus } from './src/schema/checkout';
+export type { VerificationMethod, VerificationStatus, VerificationRequest, VerificationHandler } from './src/schema/verification';
+export type { SignatureAdapter, SignatureRequest, SignaturePadProps, PrepareSignature } from './src/schema/signature';
+export type { AttachmentHandler, AttachmentRequest, PickedAttachment } from './src/schema/attachment';
+export { defaultCapabilities as screenCapabilities, compatibilityIssue as screenCompatibilityIssue } from './src/schema/screen-contract';
 export { iconRegistry, IconRegistry } from './src/schema/icons';
 export { SVGIconProvider } from './src/schema/icons/SVGIconProvider';
 

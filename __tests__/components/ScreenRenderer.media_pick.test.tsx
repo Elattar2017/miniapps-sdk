@@ -237,6 +237,26 @@ function setupScreenWithAction(action: Record<string, unknown>) {
 }
 
 describe('ScreenRenderer media_pick action', () => {
+  it.each(['camera','photo_library'])('routes denied %s permission to error only', async source => {
+    const action = {
+      action: 'media_pick', mediaSource: source,
+      onError: { action: 'navigate', screen: 'permission_help' },
+      onSuccess: { action: 'navigate', screen: 'done' },
+    };
+    setupScreenWithAction(action);
+    const request = source === 'camera' ? mockMediaModule.requestCameraPermission : mockMediaModule.requestLibraryPermission;
+    request.mockResolvedValueOnce('denied');
+    let tree: ReactTestRenderer;
+    await act(async () => { tree = createScreenRenderer(); });
+    await act(async () => { mockSchemaInterpreter.interpretScreen.mock.calls.at(-1)[1].onAction(action); });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(mockMediaModule.captureImage).not.toHaveBeenCalled();
+    expect(mockMediaModule.pickFromLibrary).not.toHaveBeenCalled();
+    expect(mockNavigator.navigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigator.navigate).toHaveBeenCalledWith({ moduleId: 'mod1', screenId: 'permission_help' });
+    act(() => tree!.unmount());
+  });
+
   it('renders the screen with media_pick action', async () => {
     setupScreenWithAction({
       action: 'media_pick',

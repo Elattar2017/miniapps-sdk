@@ -19,6 +19,8 @@ export interface IStorageBackend {
 
 /** Storage adapter interface (abstracts MMKV + SQLite) */
 export interface IStorageAdapter {
+  /** True only for a persistent key-value backend. */
+  readonly persistent?: boolean;
   // Key-value (MMKV)
   getString(key: string): string | undefined;
   setString(key: string, value: string): void;

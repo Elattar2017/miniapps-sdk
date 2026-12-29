@@ -1,0 +1,49 @@
+{
+  "id": "inbox",
+  "schemaVersion": 2,
+  "title": "Notifications",
+  "requiredCapabilities": [
+    "dataRegion.v1",
+    "collection.v1",
+    "inbox.v1"
+  ],
+  "dataSources": {
+    "notifications": {
+      "api": "/__sample__/inbox",
+      "method": "GET",
+      "cachePolicy": "no-cache"
+    }
+  },
+  "body": {
+    "type": "column",
+    "gap": 16,
+    "children": [
+      {
+        "type": "data_region",
+        "dataSource": "notifications",
+        "children": [
+          {
+            "type": "collection_view",
+            "displayMode": "inbox",
+            "dataSource": "notifications",
+            "placeholder": "Search notifications",
+            "onPress": {
+              "action": "api_submit",
+              "method": "POST",
+              "api": "/__sample__/inbox/read",
+              "bodyTemplate": {
+                "id": "$item.id"
+              },
+              "responseKey": "notifications",
+              "onError": {
+                "action": "show_toast",
+                "message": "Could not mark as read. Refresh and try again.",
+                "toastVariant": "error"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

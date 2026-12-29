@@ -1,0 +1,89 @@
+{
+  "type": "repeater",
+  "dataSource": "$data.events",
+  "emptyMessage": "No updates yet",
+  "style": {
+    "gap": 12
+  },
+  "template": {
+    "type": "row",
+    "gap": 12,
+    "alignItems": "flex-start",
+    "style": {
+      "padding": 12
+    },
+    "children": [
+      {
+        "type": "text",
+        "value": "$index + 1",
+        "style": {
+          "fontWeight": "700",
+          "fontSize": 18
+        }
+      },
+      {
+        "type": "column",
+        "gap": 5,
+        "style": {
+          "flex": 1
+        },
+        "children": [
+          {
+            "type": "text",
+            "value": "$item.label",
+            "style": {
+              "fontWeight": "700",
+              "fontSize": 17
+            }
+          },
+          {
+            "type": "text",
+            "value": "$item.timestamp",
+            "style": {
+              "fontSize": 13
+            }
+          },
+          {
+            "type": "conditional",
+            "condition": "$item.current === true",
+            "then": {
+              "type": "text",
+              "value": "Current · ${$item.status}",
+              "style": {
+                "fontWeight": "700"
+              }
+            },
+            "else": {
+              "type": "text",
+              "value": "$item.status",
+              "style": {
+                "fontWeight": "500"
+              }
+            }
+          },
+          {
+            "type": "conditional",
+            "condition": "$item.detail",
+            "then": {
+              "type": "text",
+              "value": "$item.detail"
+            }
+          },
+          {
+            "type": "conditional",
+            "condition": "$item.nextStep",
+            "then": {
+              "type": "button",
+              "label": "View next step",
+              "variant": "outline",
+              "onPress": {
+                "action": "show_toast",
+                "message": "$item.nextStep"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

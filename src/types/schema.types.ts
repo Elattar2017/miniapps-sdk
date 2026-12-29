@@ -5,6 +5,8 @@
 
 /** Screen schema - one JSON file per screen */
 export interface ScreenSchema {
+  schemaVersion?: number;
+  requiredCapabilities?: string[];
   id: string;
   title: string;
   body: SchemaNode;
@@ -28,6 +30,45 @@ export interface ScreenHeaderConfig {
 
 /** A single node in the component tree */
 export interface SchemaNode {
+  blocks?: import('../schema/screen-contract').TextBlock[];
+  tone?: 'info'|'success'|'warning'|'error';
+  gallery?: boolean;
+  avatar?: boolean;
+  avatarSize?: number;
+  avatarFallback?: 'icon'|'initials';
+  zoomable?: boolean;
+  fallbackSource?: string;
+  pageHeight?: number;
+  initialPage?: number;
+  stackHeight?: number;
+  stackRadius?: number;
+  anchor?: string;
+  decorative?: boolean;
+  gradientFrom?: string;
+  gradientTo?: string;
+  loadingMessage?: string;
+  refreshingMessage?: string;
+  errorMessage?: string;
+  offlineMessage?: string;
+  retryLabel?: string;
+  refreshLabel?: string;
+
+  placement?: 'top' | 'bottom';
+  barPadding?: number;
+  idField?: string;
+  titleField?: string;
+  detailField?: string;
+  categoryField?: string;
+  priceField?: string;
+  displayMode?: string;
+  splitView?: boolean;
+  detailActionLabel?: string;
+  multiple?: boolean;
+  optionsSource?: string;
+  selectionLimit?: number;
+  multiline?: boolean;
+  maxLength?: number;
+
   type: string;
   id?: string;
   props?: Record<string, unknown>;
@@ -37,6 +78,7 @@ export interface SchemaNode {
 
   // Event handlers
   onPress?: ActionConfig;
+  onCommit?: ActionConfig | ActionConfig[];
   onChange?: ActionConfig;
   onBlur?: ActionConfig;
   onFocus?: ActionConfig;
@@ -54,11 +96,51 @@ export interface SchemaNode {
   // Data components (repeater)
   dataSource?: string;
   template?: SchemaNode;
+  condition?: string;
+  then?: SchemaNode;
+  else?: SchemaNode;
   emptyMessage?: string;
 
   // Input/display components
   value?: string;
   placeholder?: string;
+  bind?: string;
+  secureEntry?: boolean;
+  inputFormat?: 'text'|'number'|'currency'|'phone';
+  currencyCode?: string;
+  fractionDigits?: number;
+  unit?: string;
+  startValue?: number;
+  endValue?: number;
+  rating?: boolean;
+  showStars?: boolean;
+  allowClear?: boolean;
+  places?: import('../schema/field-model').Place[];
+  allowCoordinates?: boolean;
+  useCurrentLocation?: boolean;
+  consentId?: string;
+  threadId?: string;
+  allowAttachments?: boolean;
+  consentText?: string;
+  allowShare?: boolean;
+  allowDownload?: boolean;
+  mediaKind?: 'video'|'audio';
+  poster?: string;
+  captions?: string;
+  captionLanguage?: string;
+  transcript?: string;
+  codeFormat?: 'qr'|'code-128';
+  valueField?: string;
+  expiryField?: string;
+  fallbackField?: string;
+  suggestionsSource?: string;
+  accept?: string[];
+  maxSize?: number;
+  increment?: number;
+  stockBinding?: string;
+  minValue?: number;
+  maxValue?: number;
+  keyboardType?: string;
   label?: string;
   numberOfLines?: number;
 
@@ -89,6 +171,8 @@ export interface SchemaNode {
 
   // Badge component (enhanced)
   icon?: string;
+  iconOnly?: boolean;
+  floating?: boolean;
   iconPosition?: 'left' | 'right';
   selectable?: boolean;
   groupId?: string;
@@ -135,6 +219,7 @@ export interface SchemaNode {
   maxRows?: number;
 
   // Select component
+  initialValue?: string;
   options?: SelectOption[];
 
   // Chart component
@@ -213,6 +298,8 @@ export interface SchemaNode {
   glowEffect?: boolean;
 
   // Bottom sheet component
+  presentation?: 'sheet' | 'menu' | 'dialog';
+  triggerLabel?: string;
   isOpen?: string;            // Expression → boolean controlling visibility
   sheetHeight?: string;       // '50%', 'auto', etc.
   showHandle?: boolean;       // Drag handle indicator (default: true)
@@ -388,6 +475,11 @@ export type ScreenTransition = 'slide' | 'fade' | 'none' | 'modal';
 
 /** Action configuration */
 export interface ActionConfig {
+  link?: string;
+  phoneNumber?: string;
+  latitude?: number;
+  longitude?: number;
+  challengeMethod?: import('../schema/verification').VerificationMethod;
   action: ActionType;
   screen?: string;
   /** Parameters passed to navigate target screen (merged into module state) */
@@ -414,12 +506,15 @@ export interface ActionConfig {
   /** Callback(s) on api_submit error */
   onError?: ActionConfig | ActionConfig[];
   /** Callback(s) when validate passes — replaces the old screen-only approach */
+  onCancel?: ActionConfig | ActionConfig[];
   onValid?: ActionConfig | ActionConfig[];
   /** Callback(s) when validate fails */
   onInvalid?: ActionConfig | ActionConfig[];
   // Toast fields
   message?: string;
   title?: string;
+  undoMessage?: string;
+  snackbar?: boolean;
   toastVariant?: 'success' | 'error' | 'warning' | 'info';
   duration?: number;
 
@@ -482,6 +577,12 @@ export interface MediaResult {
 
 /** Supported action types */
 export type ActionType =
+  | 'share_link'
+  | 'call'
+  | 'open_directions'
+  | 'checkout'
+  | 'verify_identity'
+  | 'confirm'
   | 'navigate'
   | 'go_back'
   | 'api_call'

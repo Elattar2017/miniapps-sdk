@@ -100,7 +100,38 @@ describe('Kernel – doPolicySync() branches', () => {
     }
   });
 
-  it('loads and merges remote policies on successful fetch', async () => {
+  it('reports only to the configured HTTPS API when the host opts in', async () => {
+    const url = 'https://api.example.com/api/telemetry/events';
+    const deliveries: unknown[][] = [];
+    setupFetch(async (path, options) => {
+      if (path === url) {
+        const { events } = JSON.parse(String(options?.body));
+        deliveries.push(events);
+        return { ok: true, status: 202, json: async () => ({ accepted: events.length }) };
+      }
+      return { ok: !path.includes('policies'), status: 200, json: async () => [] };
+    });
+    await kernel.boot(createValidConfig());
+    await kernel.shutdown();
+    expect(deliveries).toHaveLength(0);
+    await kernel.boot(createValidConfig({diagnosticsEnabled: true, moduleRegistryUrl: 'https://registry.invalid'}));
+    await kernel.getTelemetry().flush();
+    expect(deliveries.flat()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'error', data: { phase: 'policy' } }),
+      expect.objectContaining({ type: 'performance_metric', data: expect.objectContaining({ label: 'kernel_boot' }) }),
+    ]));
+    await kernel.shutdown();
+  });
+
+  it('isolates pending sync edits between modules with the same collection name', async () => {
+    setupFetch(async () => ({ ok: true, json: async () => [] } as Response));
+    await kernel.boot(createValidConfig());
+    kernel.getSyncEngine('demo.one')!.trackChange('tasks', '1', 'first');
+    expect(kernel.getSyncEngine('demo.two')!.getCollectionData('tasks')).toEqual([]);
+    expect(kernel.getSyncEngine('demo.one')!.getCollectionData('tasks')).toEqual(['first']);
+  });
+
+  it.each(['legacy', 'platform'])('loads and merges %s policies', async (format) => {
     const remotePolicies = [
       {
         id: 'remote-deny-admin',
@@ -117,7 +148,7 @@ describe('Kernel – doPolicySync() branches', () => {
         return Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve(remotePolicies),
+          json: () => Promise.resolve(format === 'platform' ? { rules: remotePolicies } : remotePolicies),
           headers: new Headers(),
         } as Response);
       }

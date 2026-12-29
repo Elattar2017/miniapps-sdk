@@ -642,3 +642,68 @@ describe('SchemaInterpreter — child key assignment', () => {
     expect(element).not.toBeNull();
   });
 });
+
+it('interprets a carousel page lazily with the requested array item',()=>{
+  const interpreter=buildInterpreter({carousel:()=>null});
+  const element=interpreter.interpret({type:'carousel',label:'Plans',id:'plans',dataSource:'items',
+    children:[{type:'text',value:'$item.title'}]},makeContext({data:{items:[{title:'First'},{title:'Second'}]}}));
+  const props=element!.props as SchemaComponentProps;
+  expect(props.children).toBeUndefined();
+  const page=props.renderPage!({title:'Second'},1) as React.ReactElement<SchemaComponentProps>;
+  expect(page.props.context.index).toBe(1);
+  expect(page.props.node.value).toBe('Second');
+});
+
+describe('event timeline preset',()=>{
+  it.each(['Pending','Cancelled','Completed','Error'])('reads in order and shows only the current %s status',status=>{
+    const interpreter=buildInterpreter({
+      conditional:({children})=>React.createElement(React.Fragment,null,children),
+      button:({node,context})=>React.createElement('Action',{onPress:()=>context.onAction(node.onPress!)},node.label)
+    });
+    const events=[
+      {id:'z',label:'Request opened',timestamp:'09:00',status:'Received'},
+      {id:'a',label:'Authorization',timestamp:'09:15',status,current:true,
+        ...(status==='Error'?{detail:'Card expired',nextStep:'Update the card'}:{})}
+    ];
+    const context=makeContext({data:{events}});
+    const element=interpreter.interpret(require('../fixtures/timeline.json'),context);
+    let tree!:ReactTestRenderer;
+    act(()=>{tree=create(element!);});
+    const labels=tree.root.findAllByType(TextComponent).map(el=>el.props.node.value);
+    expect(labels).toEqual([1,'Request opened','09:00','Received',2,'Authorization','09:15',
+      'Current · '+status,...(status==='Error'?['Card expired']:[])]);
+    const buttons=tree.root.findAllByType('Action' as any);
+    expect(buttons).toHaveLength(status==='Error'?1:0);
+    if(buttons.length){
+      act(()=>buttons[0].props.onPress());
+      expect(context.onAction).toHaveBeenCalledWith({action:'show_toast',message:'Update the card'});
+    }
+    act(()=>tree.unmount());
+  });
+});
+
+describe('receipt preset',()=>{
+  it('distinguishes missing and zero adjustments and replaces the entire summary on cart changes',()=>{
+    const interpreter=buildInterpreter({
+      conditional:({children})=>React.createElement(React.Fragment,null,children),
+      divider:()=>null,
+    });
+    const template=require('../fixtures/receipt.json');
+    const render=(receipt:Record<string,unknown>)=>interpreter.interpret(template,makeContext({data:{receipt}}))!;
+    const first={currency:'EGP',items:[{label:'Pass',amount:'20.00',detail:'One day'}],subtotal:'20.00',fees:0,total:'17.83'};
+    let tree!:ReactTestRenderer;
+    act(()=>{tree=create(render(first));});
+    const labels=()=>tree.root.findAllByType(TextComponent).map(el=>el.props.node.value);
+    expect(labels()).toEqual(['Order summary','Pass','20.00 EGP','One day','Subtotal','20.00 EGP','Fees','0 EGP','Total','17.83 EGP']);
+    act(()=>tree.update(render({currency:'USD',items:[{label:'Ticket',amount:'30.00'}],
+      subtotal:'30.00',discount:'0.00',total:'28.75'})));
+    expect(labels()).toEqual(['Order summary','Ticket','30.00 USD','Subtotal','30.00 USD','Discount','0.00 USD','Total','28.75 USD']);
+    act(()=>tree.update(render({...first,subtotal:0,total:0,fees:null,discount:''})));
+    expect(labels().slice(-4)).toEqual(['Subtotal','0 EGP','Total','0 EGP']);
+    for(const incomplete of [{...first,total:null},{...first,currency:''},{...first,subtotal:undefined}]){
+      act(()=>tree.update(render(incomplete)));
+      expect(labels()).toEqual(['Summary unavailable. Refresh to try again.']);
+    }
+    act(()=>tree.unmount());
+  });
+});

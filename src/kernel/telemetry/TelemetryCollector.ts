@@ -17,6 +17,26 @@ import type { IStorageAdapter } from '../../types/storage.types';
 
 /** Maximum number of events held in the buffer before oldest are dropped */
 const MAX_BUFFER_SIZE = 1000;
+const BATCH_SIZE = 500;
+const REQUEST_TIMEOUT_MS = 5000;
+
+// The opt-in host diagnostics endpoint accepts only operational measurements.
+// Keep request URLs, tokens, user IDs, error text and component stacks local.
+function diagnostic(event: SDKEvent): SDKEvent | undefined {
+  const { type, timestamp, data } = event;
+  const base = { type, timestamp, userId: '', tenantId: '' };
+  if (type === 'api_request' && typeof data.status === 'number' && typeof data.latencyMs === 'number') {
+    return { ...base, data: { status: data.status, latencyMs: data.latencyMs } };
+  }
+  if (type === 'performance_metric' && data.label === 'kernel_boot' && typeof data.duration === 'number') {
+    return { ...base, data: { label: 'kernel_boot', duration: data.duration } };
+  }
+  if (type === 'error' && typeof data.phase === 'string' &&
+      ['boot', 'policy', 'catalog', 'render'].includes(data.phase)) {
+    return { ...base, data: { phase: data.phase } };
+  }
+  return undefined;
+}
 
 /** Key used to persist events in the storage adapter */
 const PERSISTED_EVENTS_KEY = '__telemetry_persisted_events';
@@ -28,6 +48,9 @@ export class TelemetryCollector implements ITelemetryCollector {
   private readonly log = logger.child({ component: 'TelemetryCollector' });
   private events: SDKEvent[] = [];
   private enabled = true;
+  private flushing?: Promise<void>;
+  private storageLoaded = false;
+  private diagnosticsOnly = false;
   private endpoint: { url: string; authToken: string } | null = null;
   private storage: IStorageAdapter | null = null;
 
@@ -37,6 +60,7 @@ export class TelemetryCollector implements ITelemetryCollector {
    * to storage and restored on next flush attempt.
    */
   setStorage(storage: IStorageAdapter): void {
+    if (this.storage !== storage) this.storageLoaded = false;
     this.storage = storage;
     this.log.info('Telemetry storage adapter configured');
   }
@@ -45,9 +69,10 @@ export class TelemetryCollector implements ITelemetryCollector {
    * Configure a remote telemetry endpoint for flushing events.
    * When set, `flush()` will POST events to this URL with the given auth token.
    */
-  setEndpoint(url: string, authToken: string): void {
+  setEndpoint(url: string, authToken: string, diagnosticsOnly = false): void {
+    this.diagnosticsOnly = diagnosticsOnly;
     this.endpoint = { url, authToken };
-    this.log.info('Telemetry endpoint configured', { url });
+    this.log.info('Telemetry endpoint configured');
   }
 
   /**
@@ -66,7 +91,9 @@ export class TelemetryCollector implements ITelemetryCollector {
       tenantId: event.tenantId,
     });
 
-    this.events.push(event);
+    const safeEvent = this.diagnosticsOnly ? diagnostic(event) : event;
+    if (!safeEvent) return;
+    this.events.push(safeEvent);
 
     // Drop oldest events when buffer is full
     if (this.events.length > MAX_BUFFER_SIZE) {
@@ -85,77 +112,76 @@ export class TelemetryCollector implements ITelemetryCollector {
    * - Storage only: persist buffered events to storage for later delivery
    * - Neither: clear buffer (legacy Phase 1 behavior)
    */
-  async flush(): Promise<void> {
-    // Restore any previously persisted events
-    const persisted = this.restorePersistedEvents();
-    if (persisted.length > 0) {
-      this.log.info('Restored persisted telemetry events', { count: persisted.length });
-      // Merge: persisted (older) first, then in-memory buffer
-      this.events = [...persisted, ...this.events];
-      // Clear persisted store since we loaded them into memory
-      this.clearPersistedEvents();
+  flush(): Promise<void> {
+    if (!this.flushing) {
+      this.flushing = this.deliver().finally(() => { this.flushing = undefined; });
     }
+    return this.flushing;
+  }
 
-    const count = this.events.length;
-    if (count === 0) {
-      this.log.debug('No events to flush');
-      return;
+  private async deliver(): Promise<void> {
+    if (!this.storageLoaded && this.storage) {
+      this.events = [...this.restorePersistedEvents(), ...this.events].slice(-MAX_PERSISTED_SIZE);
+      this.storageLoaded = true;
     }
-
-    if (!this.endpoint) {
-      // No endpoint — persist to storage if available, otherwise drop
-      if (this.storage) {
-        this.persistEvents(this.events);
-        this.log.info('Persisted telemetry events to offline storage', { eventCount: count });
-      } else {
-        this.log.info('Flushing telemetry buffer (local only, no storage)', { eventCount: count });
-      }
+    if (!this.events.length) return;
+    const endpoint = this.endpoint;
+    if (!endpoint) {
+      if (this.storage && !this.persistEvents(this.events)) return;
+      this.storageLoaded = false;
       this.events = [];
       return;
     }
 
-    const batch = [...this.events];
-    this.log.info('Flushing telemetry to remote endpoint', { eventCount: count });
-
+    // Isolate the snapshot. Events added during fetch belong to the next flush.
+    const pending = this.events;
+    this.events = [];
+    const limited = this.diagnosticsOnly;
     try {
-      const response = await fetch(this.endpoint.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${this.endpoint.authToken}`,
-        },
-        body: JSON.stringify({ events: batch }),
-      });
-
-      if (response.ok) {
-        this.events = [];
-        this.log.debug('Telemetry flush successful');
-        return;
+      while (pending.length) {
+        const batch = pending.slice(0, BATCH_SIZE);
+        const events = limited
+          ? batch.map(diagnostic).filter((e): e is SDKEvent => !!e).map(({ type, timestamp, data }) => ({ type, timestamp, data }))
+          : batch;
+        if (events.length && !await this.send(endpoint, events, limited)) break;
+        pending.splice(0, batch.length);
+        // Checkpoint accepted batches if the remaining queue was restored from disk.
+        if (this.storage && pending.length) this.persistEvents(pending);
       }
-
-      // Retry once on non-200
-      this.log.warn('Telemetry flush failed, retrying', { status: response.status });
-      const retryResponse = await fetch(this.endpoint.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${this.endpoint.authToken}`,
-        },
-        body: JSON.stringify({ events: batch }),
-      });
-
-      if (retryResponse.ok) {
-        this.events = [];
-        this.log.debug('Telemetry flush retry successful');
-      } else {
-        this.log.warn('Telemetry flush retry failed, preserving events', { status: retryResponse.status });
-        this.persistEventsOnFailure();
+    } catch {
+      this.log.warn('Telemetry delivery interrupted');
+    } finally {
+      this.events = [...pending, ...this.events].slice(-MAX_PERSISTED_SIZE);
+      if (this.storage) {
+        if (this.events.length) this.persistEvents(this.events);
+        else this.clearPersistedEvents();
       }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.log.warn('Telemetry flush failed (network error), preserving events', { error: message });
-      this.persistEventsOnFailure();
     }
+  }
+
+  private async send(endpoint: { url: string; authToken: string }, events: unknown[], limited: boolean) {
+    const body = JSON.stringify({ events });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(endpoint.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + endpoint.authToken },
+          body, signal: controller.signal, redirect: 'error',
+        });
+        if (response.ok) {
+          // The platform returns an explicit accepted count. Legacy custom endpoints
+          // may acknowledge a batch with a plain 200 or 204.
+          if (limited || response.status === 202) return (await response.json())?.accepted === events.length;
+          return true;
+        }
+        if (response.status < 500) return false;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    return false;
   }
 
   /**
@@ -202,8 +228,8 @@ export class TelemetryCollector implements ITelemetryCollector {
   // ---------------------------------------------------------------------------
 
   /** Persist events to offline storage */
-  private persistEvents(events: SDKEvent[]): void {
-    if (!this.storage) return;
+  private persistEvents(events: SDKEvent[]): boolean {
+    if (!this.storage) return false;
 
     try {
       // Trim to max persisted size
@@ -211,9 +237,11 @@ export class TelemetryCollector implements ITelemetryCollector {
         ? events.slice(events.length - MAX_PERSISTED_SIZE)
         : events;
       this.storage.setString(PERSISTED_EVENTS_KEY, JSON.stringify(toStore));
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.log.warn('Failed to persist telemetry events', { error: message });
+      return false;
     }
   }
 
@@ -239,14 +267,6 @@ export class TelemetryCollector implements ITelemetryCollector {
       this.storage.delete(PERSISTED_EVENTS_KEY);
     } catch {
       // Ignore cleanup failures
-    }
-  }
-
-  /** On flush failure, persist events to storage if available */
-  private persistEventsOnFailure(): void {
-    if (this.storage && this.events.length > 0) {
-      this.persistEvents(this.events);
-      this.log.info('Persisted failed flush events to offline storage', { count: this.events.length });
     }
   }
 }

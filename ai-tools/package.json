@@ -1,0 +1,19 @@
+{
+  "name": "@miniapps/workspace-ai-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local cross-project tools for Miniapps developers",
+  "scripts": {
+    "start": "node start.cjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "coverage": "node start.cjs check"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@types/node": "22.20.8",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}

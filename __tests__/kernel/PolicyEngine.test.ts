@@ -286,3 +286,18 @@ describe('PolicyEngine', () => {
     expect(deniedDecision.allowed).toBe(false);
   });
 });
+
+it('applies the portal module load rule to view and open while separating tenant decisions', async () => {
+  const engine = new PolicyEngine();
+  engine.loadPolicies([
+    { id: 'baseline', effect: 'allow', resource: '*', action: '*' },
+    { id: 'blocked', effect: 'deny', resource: 'module:*', action: 'load',
+      conditions: [{ field: 'tenant.id', operator: 'eq', value: 'blocked' }] },
+  ]);
+  for (const action of ['view', 'open']) {
+    const context = { resource: 'module:sample', moduleId: 'sample', userId: 'user', action };
+    expect((await engine.evaluate({ ...context, tenantId: 'allowed' })).allowed).toBe(true);
+    expect((await engine.evaluate({ ...context, tenantId: 'blocked' })).allowed).toBe(false);
+    expect((await engine.evaluate({ ...context, resource: 'screen:main', tenantId: 'blocked' })).allowed).toBe(true);
+  }
+});

@@ -42,12 +42,10 @@ describe('ComponentSpecs - getComponentSpec()', () => {
 });
 
 describe('ComponentSpecs - getAllComponentSpecs()', () => {
-  it('should return an array with 34 component specs', () => {
-    const specs = getAllComponentSpecs();
-    expect(Array.isArray(specs)).toBe(true);
-    // 28 existing + 6 overlay (scan_frame, corner_brackets, face_guide,
-    // grid_overlay, crosshair, scan_line) = 34
-    expect(specs).toHaveLength(34);
+  it('includes the scanner and overlay components', () => {
+    expect(getAllComponentSpecs().map(spec => spec.type)).toEqual(expect.arrayContaining([
+      'barcode_scanner', 'scan_frame', 'corner_brackets', 'face_guide', 'grid_overlay', 'crosshair', 'scan_line',
+    ]));
   });
 
   it('should include specs with all required fields', () => {

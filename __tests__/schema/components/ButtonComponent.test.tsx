@@ -135,3 +135,27 @@ describe('ButtonComponent', () => {
     expect(touchable.length).toBeGreaterThan(0);
   });
 });
+
+describe('icon actions',()=>{
+  it.each(['loading','disabled','ready'])('keeps a named 56-unit floating target when %s',state=>{
+    const ctx=makeContext();
+    const node=makeNode({icon:'add',label:'Add contact',iconOnly:true,floating:true,
+      loading:String(state==='loading'),disabled:String(state==='disabled'),
+      onPress:{action:'show_toast',message:'Pressed'}});
+    let tree!:ReactTestRenderer;
+    act(()=>{tree=create(<ButtonComponent node={node} context={ctx}/>);});
+    const button=tree.root.findAllByProps({accessibilityLabel:'Add contact'})[0];
+    expect(button.props.style).toMatchObject({minHeight:56,minWidth:56});
+    expect(button.props.accessibilityState).toEqual({disabled:state!=='ready',busy:state==='loading'});
+    expect(tree.root.findAll(el=>el.children.includes('Add contact'))).toHaveLength(0);
+    act(()=>button.props.onPress());
+    expect(ctx.onAction).toHaveBeenCalledTimes(state==='ready'?1:0);
+    act(()=>tree.unmount());
+  });
+  it('suppresses an icon action when the resolved label is blank',()=>{
+    let tree!:ReactTestRenderer;
+    act(()=>{tree=create(<ButtonComponent node={makeNode({icon:'edit',label:' ',iconOnly:true})} context={makeContext()}/>);});
+    expect(tree.toJSON()).toBeNull();
+    act(()=>tree.unmount());
+  });
+});

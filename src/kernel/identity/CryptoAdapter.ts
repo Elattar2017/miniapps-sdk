@@ -169,7 +169,7 @@ export class CryptoAdapter implements ICryptoAdapter {
   } | null = undefined as unknown as null;
   private nativeModuleResolved = false;
 
-  constructor() {
+  constructor(private readonly requireVerification = false) {
     this.pkiVerifier = new PKIVerifier();
   }
 
@@ -219,8 +219,7 @@ export class CryptoAdapter implements ICryptoAdapter {
 
     // Use WebCrypto API for all algorithms when available
     if (hasWebCrypto()) {
-      const encoder = new TextEncoder();
-      const dataBuffer = encoder.encode(data);
+      const dataBuffer = new Uint8Array(utf8Encode(data));
       const hashBuffer = await globalThis.crypto.subtle.digest(algorithm, dataBuffer);
       const hashArray = Array.from(new Uint8Array(hashBuffer));
       return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
@@ -623,13 +622,7 @@ export class CryptoAdapter implements ICryptoAdapter {
         { name: 'AES-GCM', iv }, cryptoKey, encryptedData,
       );
 
-      // Decode UTF-8 without TextDecoder (not available in Hermes)
-      const bytes = new Uint8Array(decryptedBuffer);
-      let result = '';
-      for (let i = 0; i < bytes.length; i++) {
-        result += String.fromCharCode(bytes[i]);
-      }
-      return result;
+      return utf8Decode(new Uint8Array(decryptedBuffer));
     } catch {
       throw new Error('Decryption failed: key mismatch');
     }
@@ -672,7 +665,7 @@ export class CryptoAdapter implements ICryptoAdapter {
    *
    * Strategy: NativeCryptoModule → WebCrypto RSA-PKCS1-v1_5 → structural check fallback
    */
-  async verifySignature(data: string, signature: string, publicKey: string): Promise<boolean> {
+  async verifySignature(data: string, signature: string, publicKey: string, requireVerification = false): Promise<boolean> {
     if (typeof data !== 'string' || data.length === 0) {
       throw SDKError.kernel('verifySignature() requires a non-empty string for data', {
         context: { dataType: typeof data },
@@ -700,12 +693,13 @@ export class CryptoAdapter implements ICryptoAdapter {
       try {
         return await this.verifyWithWebCrypto(data, signature, publicKey);
       } catch (err) {
-        this.log.warn('WebCrypto signature verification failed, falling back to structural check', {
+        this.log.warn('WebCrypto signature verification failed', {
           error: err instanceof Error ? err.message : String(err),
         });
       }
     }
 
+    if (this.requireVerification || requireVerification) return false;
     // 3. Fallback: structural check (valid base64)
     const isValid = this.pkiVerifier.isValidBase64(signature);
     this.log.debug('Signature verification (structural fallback)', {
@@ -746,18 +740,14 @@ export class CryptoAdapter implements ICryptoAdapter {
       sigBytes[i] = sigBinaryStr.charCodeAt(i);
     }
 
-    // Encode data (without TextEncoder — not available in Hermes)
-    const dataBytes = new Uint8Array(data.length);
-    for (let i = 0; i < data.length; i++) {
-      dataBytes[i] = data.charCodeAt(i);
-    }
+    const dataBytes = utf8Encode(data);
 
     // Verify
     return globalThis.crypto.subtle.verify(
       'RSASSA-PKCS1-v1_5',
       cryptoKey,
       sigBytes.buffer,
-      dataBytes.buffer,
+      new Uint8Array(dataBytes).buffer,
     );
   }
 

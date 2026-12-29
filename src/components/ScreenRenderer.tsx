@@ -14,13 +14,26 @@
  * - DataBus event publication for screen lifecycle and actions
  */
 
+import {useSnackbar,localUndo} from '../schema/feedback';
+import { ConfirmationDialog } from '../schema/components/ActionPanel';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { sameApiOrigin } from '../kernel/network/origin';
 import { logger } from '../utils/logger';
 import { useKernel, useSDKServices } from '../kernel/KernelContext';
 import { useSDK } from './SDKProvider';
 import { DEFAULT_DESIGN_TOKENS } from '../constants/defaults';
-import { SDKView, SDKText, SDKScrollView, SDKKeyboardAvoidingView, SDKActivityIndicator, SDKTouchableOpacity, getDefaultSafeAreaInsets } from '../adapters';
-import { Platform } from 'react-native';
+import { SDKView, SDKText, SDKScrollView, SDKKeyboardAvoidingView, SDKActivityIndicator, SDKTouchableOpacity, getSafeAreaInsets, getDefaultSafeAreaInsets } from '../adapters';
+import { AppState, Platform } from 'react-native';
+import { checkoutSession, supportsCheckout, type PaymentStatus } from '../schema/checkout';
+import { handoffSession } from '../schema/handoff-session';
+import { handoffBranch } from '../schema/handoff';
+import { verificationSession } from '../schema/verification';
+import { inferredCapabilities, sequence, screenRegions } from '../schema/screen-contract';
+import { mergeFieldErrors } from '../schema/form-scope';
+import { hasRecords, readFailure, useRegionOwners } from '../schema/data-region';
+import {inboxSource,confirmsRead} from '../schema/collection';
+import {textDestination} from '../schema/screen-contract';
+import { submissionErrors,formatError,inputDecimal,validInput,fieldIndex } from '../schema/field-model';
 import { ValidationEngine } from '../schema/ValidationEngine';
 import { i18n, useTranslation } from '../i18n';
 import { ModuleContext } from '../modules/ModuleContext';
@@ -36,7 +49,7 @@ const screenLogger = logger.child({ component: 'ScreenRenderer' });
  */
 function containsTabNavigator(node: SchemaNode | undefined, depth = 0): boolean {
   if (!node || depth > 5) return false;
-  if (node.type === 'bottom_tab_navigator' || node.type === 'top_tab_navigator') return true;
+  if (node.type === 'collection_view' || node.type === 'comparison_list' || node.type === 'bottom_tab_navigator' || node.type === 'top_tab_navigator') return true;
   if (Array.isArray(node.children)) {
     return node.children.some(child => containsTabNavigator(child as SchemaNode, depth + 1));
   }
@@ -201,16 +214,36 @@ export function ScreenRenderer({
   onBack,
   showHeader,
 }: ScreenRendererProps): React.JSX.Element {
-  const { config } = useKernel();
-  const { moduleLoader, schemaInterpreter, expressionEngine, assetResolver } = useSDK();
-  const { navigator, intentBridge, dataBus, apiProxy, syncEngine } = useSDKServices();
+  const { config, kernel } = useKernel();
+  const { moduleLoader, moduleRegistry, schemaInterpreter, expressionEngine, assetResolver } = useSDK();
+  const { navigator, intentBridge, dataBus, apiProxy, syncEngine: hostSync } = useSDKServices();
+  const syncEngine = kernel?.getSyncEngine?.(moduleId) ?? hostSync;
   const { isRTL: i18nIsRTL, locale: i18nLocale } = useTranslation();
 
+  const [linkScreens,setLinkScreens]=useState<readonly string[]>([]);
   const [schema, setSchema] = useState<ScreenSchema | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [data, setData] = useState<Record<string, unknown>>({});
+  const restoreConfirmationFocus = useRef<null | (()=>void)>(null);
+  const confirmationId = useRef(0);
+  const [confirmation, setConfirmation] = useState<{id:number;action:ActionConfig} | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const submission = React.useMemo(() => ({ active: true, held: false }),
+    [moduleId, screenId, config.tenantId, config.userId]);
+  const reads = React.useMemo(() => new Map<string, number>(), [submission]);
+  const {owners,register} = useRegionOwners();
+  const acceptedPaths = React.useMemo(()=>new Map<string,string>(),[reads]);
+  const [sourceStatus, setSourceStatus] = useState<Record<string, string>>({});
+  useEffect(() => {
+    submission.active = true;
+    setUncertain(false);
+    restoreConfirmationFocus.current=null;
+    setConfirmation(null);
+    setScreenLoading(false);
+    return () => { submission.active = false; };
+  }, [submission]);
   const [screenLoading, setScreenLoading] = useState(false);
   const [validationErrors, setValidationErrors] = useState<Record<string, string[]>>({});
   const [toast, setToast] = useState<{
@@ -223,33 +256,78 @@ export function ScreenRenderer({
   const [headerMode, setHeaderMode] = useState<'sdk' | 'host' | 'none'>('sdk');
 
   // Module state isolation via ModuleContext
-  const moduleContextRef = useRef(new ModuleContext(config.tenantId, moduleId));
+  const moduleContext = React.useMemo(
+    () => new ModuleContext(config.tenantId, moduleId),
+    [config.tenantId, config.userId, moduleId],
+  );
   const [moduleState, setModuleState] = useState<Record<string, unknown>>({});
   // Synchronously-updated refs — avoids stale closure when sequential actions
   // read state/data set by a preceding action in the same dispatch cycle.
+  const feedbackScope=React.useMemo(()=>({active:true}),[submission,config.authToken]);
+  React.useLayoutEffect(()=>{
+    feedbackScope.active=true;
+    setToast(null);
+    if(toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    return ()=>{feedbackScope.active=false;};
+  },[feedbackScope]);
+  const handoff = React.useMemo(handoffSession, [feedbackScope, config.handoff, retryCount]);
+  React.useLayoutEffect(() => handoff.cancel, [handoff]);
+  const verification = React.useMemo(verificationSession, [feedbackScope, config.verifyIdentity, retryCount]);
+  React.useLayoutEffect(() => verification.cancel, [verification]);
+  const {notice,show:showSnack,finish:finishSnack,dismiss:dismissSnack}=useSnackbar(feedbackScope,moduleState);
+  const signatureKeys=useRef(new Set<string>());
   const moduleStateRef = useRef(moduleState);
   moduleStateRef.current = moduleState;
   const dataRef = useRef(data);
   dataRef.current = data;
 
+  // Accessible only to validation. No expression context, actions, logs or persistence.
+  const sensitiveValues = React.useMemo(() => new Map<string, string>(), [moduleContext, screenId, retryCount]);
+  useEffect(() => () => sensitiveValues.clear(), [sensitiveValues]);
   const validationEngineRef = useRef(new ValidationEngine());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isFirstMountRef = useRef(true);
+  const [readyScreen, setReadyScreen] = useState<ScreenSchema | null>(null);
 
   // State persistence via StorageAdapter
-  const storageRef = useRef(createStorageAdapter({ tenantId: config.tenantId, moduleId }));
+  const storage = React.useMemo(() => createStorageAdapter({
+    tenantId: config.tenantId, userId: config.userId, moduleId,
+    encryptionKey: config.encryptionKey,
+    // Never open a previous plaintext file with a new encryption key.
+    storageNamespace: config.encryptionKey
+      ? 'encrypted-screens:' + (config.storageNamespace ?? '')
+      : config.storageNamespace,
+  }), [config.tenantId, config.userId, moduleId, config.encryptionKey, config.storageNamespace]);
+
+  const [payment, setPayment] = useState<{owner: object; status: PaymentStatus}>();
+  const checkout = React.useMemo(() => {
+    if (!schema || !storage.persistent || !supportsCheckout(config.checkout) || !inferredCapabilities(schema).includes('checkout.v1'))
+      return undefined;
+    const owner = {};
+    const session = checkoutSession(config.checkout, {
+      moduleId, screenId, tenantId: config.tenantId, userId: config.userId,
+    }, storage, status => setPayment({owner, status}));
+    return {owner, session};
+  }, [config.checkout, feedbackScope, storage, schema, moduleId, screenId, config.tenantId, config.userId]);
+  React.useLayoutEffect(() => {
+    if (!checkout) return;
+    const {session} = checkout;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') session.resume();
+      else session.pause();
+    });
+    if (!AppState.currentState || AppState.currentState === 'active') session.resume();
+    return () => { subscription.remove(); session.dispose(); };
+  }, [checkout]);
 
   useEffect(() => {
     // Restore persisted state on mount
-    const storage = storageRef.current;
+    setModuleState({});
     const savedState = storage.getString('__module_state__');
-    console.log('[SDK-DEBUG] mount restore', screenId, 'hasSaved:', !!savedState, 'len:', savedState?.length ?? 0);
     if (savedState) {
       try {
         const parsed = JSON.parse(savedState);
-        console.log('[SDK-DEBUG] restored keys:', Object.keys(parsed), 'hasSelectedPlan:', 'selectedPlan' in parsed);
         Object.entries(parsed).forEach(([k, v]) => {
-          moduleContextRef.current.setState(k, v);
+          moduleContext.setState(k, v);
         });
         setModuleState(parsed);
       } catch {
@@ -259,23 +337,18 @@ export function ScreenRenderer({
 
     // Persist state on unmount
     return () => {
-      const currentState = moduleContextRef.current;
+      const currentState = moduleContext;
       const allKeys = currentState.getAllKeys();
-      console.log('[SDK-DEBUG] unmount persist', screenId, 'keys:', allKeys);
       if (allKeys.length > 0) {
         const stateObj: Record<string, unknown> = {};
         for (const key of allKeys) {
           stateObj[key] = currentState.getState(key);
         }
         const json = JSON.stringify(stateObj);
-        console.log('[SDK-DEBUG] persisting:', json.substring(0, 200));
         storage.setString('__module_state__', json);
-        // Verify write
-        const verify = storage.getString('__module_state__');
-        console.log('[SDK-DEBUG] verify after write:', !!verify, 'len:', verify?.length ?? 0);
       }
     };
-  }, [config.tenantId, moduleId]);
+  }, [storage, moduleContext]);
 
   // Fetch the screen schema
   useEffect(() => {
@@ -285,6 +358,10 @@ export function ScreenRenderer({
       setLoading(true);
       setError(null);
       setData({});
+      acceptedPaths.clear();
+      for (const [key,revision] of reads) reads.set(key,revision+1);
+      setSourceStatus({});
+      setReadyScreen(null);
 
       // Merge navigation params into moduleContext so data source URL expressions
       // resolve correctly. This avoids the stale-closure issue where the useState
@@ -292,7 +369,7 @@ export function ScreenRenderer({
       const navParams = navigator.getCurrentRoute()?.params;
       if (navParams) {
         for (const [k, v] of Object.entries(navParams)) {
-          moduleContextRef.current.setState(k, v);
+          moduleContext.setState(k, v);
         }
         setModuleState((prev) => ({ ...prev, ...navParams }));
       }
@@ -300,11 +377,15 @@ export function ScreenRenderer({
       try {
         screenLogger.info('Loading screen', { moduleId, screenId });
 
-        // Load screen and manifest in parallel
-        const [screenSchema, manifest] = await Promise.all([
-          moduleLoader.loadScreen(moduleId, screenId),
-          moduleLoader.loadManifest(moduleId).catch(() => null),
-        ]);
+        // The active instance owns its release even when the catalog refreshes.
+        const active = moduleRegistry?.get?.(moduleId);
+        const manifest = active?.state === 'active' && active.manifest
+          ? active.manifest
+          : await moduleLoader.loadManifest(moduleId);
+        if (cancelled) return;
+        const screenSchema = manifest?.version
+          ? await moduleLoader.loadScreen(moduleId, screenId, manifest.version)
+          : await moduleLoader.loadScreen(moduleId, screenId);
 
         if (cancelled) return;
 
@@ -349,6 +430,28 @@ export function ScreenRenderer({
           }
         }
 
+        // Forget values saved by an older release under now-sensitive keys.
+        const { sensitive, formats, bindings, segmentDefaults, quantityDefaults, sliderDefaults } = fieldIndex(screenSchema.body);
+        signatureKeys.current=new Set([...formats].filter(([,field])=>field.type==='signature_capture').map(([id])=>bindings.get(id)??id));
+        for(const key of signatureKeys.current)sensitive.add(key);
+        for (const [key,value] of [...segmentDefaults,...quantityDefaults,...sliderDefaults]) {
+          if (moduleContext.getState(key) !== undefined) continue;
+          moduleContext.setState(key,value);
+          moduleStateRef.current={...moduleStateRef.current,[key]:value};
+          setModuleState(prev=>({...prev,[key]:value}));
+        }
+        if (sensitive.size) {
+          const clean: Record<string, unknown> = Object.create(null);
+          for (const key of moduleContext.getAllKeys()) {
+            if (sensitive.has(key)) moduleContext.setState(key, undefined);
+            else clean[key] = moduleContext.getState(key);
+          }
+          moduleStateRef.current = clean;
+          setModuleState(clean);
+          storage.setString('__module_state__', JSON.stringify(clean));
+        }
+        setValidationErrors({});
+        setLinkScreens(Array.isArray(manifest?.screens)?[...manifest.screens]:[]);
         setSchema(screenSchema);
         setLoading(false);
 
@@ -358,18 +461,13 @@ export function ScreenRenderer({
         if (screenSchema.dataSources) {
           // Build state snapshot from moduleContext (avoids stale closure over moduleState)
           const stateSnapshot: Record<string, unknown> = {};
-          for (const key of moduleContextRef.current.getAllKeys()) {
-            stateSnapshot[key] = moduleContextRef.current.getState(key);
+          for (const key of moduleContext.getAllKeys()) {
+            stateSnapshot[key] = moduleContext.getState(key);
           }
           await fetchDataSources(screenSchema.dataSources, stateSnapshot);
         }
 
-        // Execute onLoad actions if defined
-        if (screenSchema.onLoad && isFirstMountRef.current) {
-          for (const loadAction of screenSchema.onLoad) {
-            handleAction(loadAction);
-          }
-        }
+        if (!cancelled) setReadyScreen(screenSchema);
       } catch (err: unknown) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
@@ -384,7 +482,7 @@ export function ScreenRenderer({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moduleId, screenId, moduleLoader, retryCount]);
+  }, [moduleId, screenId, moduleLoader, moduleRegistry, moduleContext, retryCount]);
 
   // Cancel timers on unmount
   useEffect(() => {
@@ -405,35 +503,57 @@ export function ScreenRenderer({
   async function fetchDataSources(
     dataSources: Record<string, DataSourceConfig | { api: string; method: string }>,
     stateSnapshot?: Record<string, unknown>,
-  ): Promise<void> {
-    const storage = storageRef.current;
+    refresh = false,
+  ): Promise<boolean | undefined> {
+    let success = true;
     const effectiveState = stateSnapshot ?? moduleState;
 
     for (const [key, ds] of Object.entries(dataSources)) {
+      const revision = (reads.get(key) ?? 0) + 1;
+      reads.set(key, revision);
+      const current = () => submission.active && reads.get(key) === revision;
+      const status = (value: string) => {
+        if (current()) setSourceStatus(prev => ({ ...prev, [key]: value }));
+      };
+      let path = '';
+      let retained = false;
+      const accept = (value: unknown) => {
+        if (!current()) return false;
+        acceptedPaths.set(key,path);
+        dataRef.current = { ...dataRef.current, [key]: value };
+        setData(dataRef.current);
+        status(hasRecords(value) ? '' : 'Empty');
+        return true;
+      };
       try {
+        const resolvedApi = ds.api.includes('${')
+          ? expressionEngine.resolveExpressions(ds.api, { state: effectiveState, data:dataRef.current })
+          : ds.api;
+        path = resolvedApi;
+        retained = ds.method === 'GET' && acceptedPaths.get(key) === path && hasRecords(dataRef.current[key]);
+        status(retained ? 'Refreshing' : 'Loading');
         // Check if this data source uses sync-on-load
         const dsTypedSync = ds as DataSourceConfig;
         if (dsTypedSync.sync?.syncOnLoad && dsTypedSync.sync.collection && syncEngine) {
           const collection = dsTypedSync.sync.collection;
-          try {
-            await syncEngine.sync(collection);
-          } catch {
-            screenLogger.warn('Sync failed for data source, falling back to local entries', { key, collection });
+          const result = await syncEngine.sync(collection);
+          const local = syncEngine.getCollectionData(collection);
+          if (local.length || !result.errors) {
+            if (!accept(local)) return undefined;
+            continue;
           }
-          screenLogger.debug('Sync-on-load completed for data source', { key, collection });
+          screenLogger.warn('Sync unavailable and collection empty. Trying data source.', { key, collection });
         }
 
-        // Resolve expressions in ds.api (e.g. "/api/plans/${state.planId}")
-        const resolvedApi = ds.api.includes('${')
-          ? expressionEngine.resolveExpressions(ds.api, { state: effectiveState, data })
-          : ds.api;
         const isAbsoluteUrl = resolvedApi.startsWith('http://') || resolvedApi.startsWith('https://');
         const url = isAbsoluteUrl ? resolvedApi : `${config.apiBaseUrl}${resolvedApi}`;
-        const cacheKey = `__ds_cache__:${url}`;
+        const cacheKey = ds.method === 'GET' && !dsTypedSync.body && !dsTypedSync.transform
+          ? `__ds_cache__:${url}`
+          : '__ds_cache__:' + JSON.stringify([ds.method, url, dsTypedSync.body, dsTypedSync.transform]);
         const policy: DataSourceCachePolicy = ('cachePolicy' in ds && ds.cachePolicy) ? ds.cachePolicy : 'cache-first';
 
         // Check cache for cache-first policy
-        if (policy === 'cache-first') {
+        if (!refresh && policy === 'cache-first') {
           const cached = storage.getString(cacheKey);
           if (cached) {
             try {
@@ -442,7 +562,7 @@ export function ScreenRenderer({
                 ? (ds as DataSourceConfig).cache!.ttl * 1000
                 : DS_CACHE_TTL;
               if (parsed.timestamp + effectiveTTL > Date.now()) {
-                setData((prev) => ({ ...prev, [key]: parsed.data }));
+                if (!accept(parsed.data)) return undefined;
                 continue;
               }
             } catch {
@@ -451,6 +571,12 @@ export function ScreenRenderer({
           }
         }
 
+        if (ds.method === 'GET' && config.isOffline?.() === true) {
+          if (!current()) return undefined;
+          success = false;
+          status(readFailure(true,retained));
+          continue;
+        }
         // Skip fetch only for cache-first with fresh cache (handled above)
         // For no-cache and network-first, always fetch
         // Helper: apply transform expression to fetched data if defined
@@ -475,23 +601,26 @@ export function ScreenRenderer({
           // Use APIProxy for all requests (auth injection, retries, telemetry)
           // Absolute URLs use requestAbsolute() to skip baseUrl prepending
           const proxyResponse = isAbsoluteUrl
-            ? await apiProxy.requestAbsolute(resolvedApi, {
+            ? await apiProxy.requestAbsolute(resolvedApi, { moduleId,
                 method: ds.method,
                 ...('body' in ds && ds.body ? { body: ds.body } : {}),
               })
-            : await apiProxy.request(resolvedApi, {
+            : await apiProxy.request(resolvedApi, { moduleId,
                 method: ds.method,
                 ...('body' in ds && ds.body ? { body: ds.body } : {}),
               });
           if (proxyResponse.ok) {
             const transformed = applyTransform(proxyResponse.data);
-            setData((prev) => ({ ...prev, [key]: transformed }));
+            if (!accept(transformed)) return undefined;
 
             // Update cache (except for no-cache policy)
             if (policy !== 'no-cache') {
               storage.setString(cacheKey, JSON.stringify({ data: transformed, timestamp: Date.now() }));
             }
           } else {
+            if (!current()) return undefined;
+            success = false;
+            status(readFailure(false,retained));
             screenLogger.warn('Data source response not ok', {
               key, status: proxyResponse.status, api: resolvedApi,
             });
@@ -502,7 +631,7 @@ export function ScreenRenderer({
             method: ds.method,
             headers: {
               Accept: 'application/json',
-              Authorization: `Bearer ${config.authToken}`,
+              ...(sameApiOrigin(config.apiBaseUrl, url) ? { Authorization: `Bearer ${config.authToken}` } : {}),
             },
           };
           if ('body' in ds && ds.body && ds.method !== 'GET') {
@@ -513,21 +642,29 @@ export function ScreenRenderer({
           if (response.ok) {
             const result = await response.json();
             const transformed = applyTransform(result);
-            setData((prev) => ({ ...prev, [key]: transformed }));
+            if (!accept(transformed)) return undefined;
 
             // Update cache (except for no-cache policy)
             if (policy !== 'no-cache') {
               storage.setString(cacheKey, JSON.stringify({ data: transformed, timestamp: Date.now() }));
             }
+          } else {
+            if (!current()) return undefined;
+            success = false;
+            status(readFailure(false,retained));
           }
         }
       } catch (err: unknown) {
+        if (!current()) return undefined;
+        success = false;
+        status(readFailure((err as {code?:string} | null)?.code === 'OFFLINE',retained));
         screenLogger.warn('Failed to fetch data source', {
           key,
           error: err instanceof Error ? err.message : String(err),
         });
       }
     }
+    return success;
   }
 
   // Handle action dispatch from schema components
@@ -535,22 +672,62 @@ export function ScreenRenderer({
     (action: ActionConfig | ActionConfig[]) => {
       // Handle array of actions (e.g. onChange: [update_state, api_call])
       if (Array.isArray(action)) {
-        for (const a of action) handleAction(a);
+        for (const a of sequence(action)) handleAction(a);
         return;
       }
       // Helper: execute one or many actions in sequence
       const executeActions = (actions: ActionConfig | ActionConfig[]) => {
-        if (Array.isArray(actions)) {
-          for (const a of actions) handleAction(a);
-        } else {
-          handleAction(actions);
-        }
+        handleAction(actions);
       };
 
       dataBus.publish('sdk:action:dispatched', { moduleId, screenId, action: action.action });
-      console.log('[SDK-DEBUG] handleAction:', action.action, 'screen:', screenId);
 
       switch (action.action) {
+        case 'share_link':
+        case 'call':
+        case 'open_directions': {
+          if (!submission.active || !feedbackScope.active) break;
+          void handoff.start(config.handoff, {
+            tenantId:config.tenantId, userId:config.userId, moduleId, screenId,
+          }, action, handoffStatus => {
+            if(!submission.active||!feedbackScope.active)return;
+            const branch=handoffBranch(handoffStatus);
+            const next=branch && action[branch];
+            if(next)handleAction((Array.isArray(next)?next:[next]).map(step=>({
+              ...step,payload:{handoffStatus},
+            })));
+            else if(handoffStatus==='copied')showSnack(i18nIsRTL?'تم النسخ':'Copied',3000);
+            else if(handoffStatus==='unconfirmed')showSnack(i18nIsRTL?'لم يتم تأكيد المشاركة':'Sharing not confirmed',3000);
+            else if(branch==='onError')showSnack(i18nIsRTL?'الإجراء غير متاح':'Action unavailable',3000);
+          });
+          break;
+        }
+        case 'checkout': {
+          if (!submission.active || !feedbackScope.active || !checkout) break;
+          checkout.session.start(paymentStatus => {
+            if (!submission.active || !feedbackScope.active) return;
+            const next = paymentStatus === 'success' ? action.onSuccess :
+              paymentStatus === 'cancelled' ? action.onCancel : action.onError;
+            if (next) handleAction((Array.isArray(next) ? next : [next]).map(step => ({
+              ...step, payload: { paymentStatus },
+            })));
+          });
+          break;
+        }
+        case 'verify_identity': {
+          if (!submission.active || !feedbackScope.active) break;
+          verification.start(config.verifyIdentity, {
+            tenantId: config.tenantId, userId: config.userId, moduleId, screenId,
+          }, action.challengeMethod, verificationStatus => {
+            if (!submission.active || !feedbackScope.active) return;
+            const next = verificationStatus === 'verified' ? action.onSuccess :
+              verificationStatus === 'cancelled' ? action.onCancel : action.onError;
+            if (next) handleAction((Array.isArray(next) ? next : [next]).map(step => ({
+              ...step, payload: { verificationStatus },
+            })));
+          });
+          break;
+        }
         case 'navigate':
           if (action.screen) {
             // Resolve $event expressions in params when payload is present (e.g. onChartPress, table onPress)
@@ -569,7 +746,7 @@ export function ScreenRenderer({
             // Merge navigate params into module state so the target screen can access them
             if (resolvedParams) {
               for (const [k, v] of Object.entries(resolvedParams)) {
-                moduleContextRef.current.setState(k, v);
+                moduleContext.setState(k, v);
               }
               moduleStateRef.current = { ...moduleStateRef.current, ...resolvedParams };
               setModuleState((prev) => ({ ...prev, ...resolvedParams }));
@@ -590,7 +767,7 @@ export function ScreenRenderer({
         }
 
         case 'update_state':
-          if (action.key) {
+          if (action.key && submission.active && feedbackScope.active) {
             // Always resolve expressions in the value ($data, $state, $event, etc.)
             let resolvedValue = action.value;
             if (typeof resolvedValue === 'string' && expressionEngine.isExpression(resolvedValue)) {
@@ -618,16 +795,43 @@ export function ScreenRenderer({
             }
 
             // Update ref synchronously so subsequent actions in the same cycle see it
-            moduleStateRef.current = { ...moduleStateRef.current, [action.key!]: resolvedValue };
-            moduleContextRef.current.setState(action.key, resolvedValue);
-            setModuleState((prev) => ({ ...prev, [action.key!]: resolvedValue }));
+            const key=action.key;
+            const before=moduleStateRef.current;
+            const next={...before,[key]:resolvedValue};
+            moduleStateRef.current=next;
+            moduleContext.setState(key,resolvedValue);
+            if(!action.undoMessage) setModuleState(prev=>({...prev,[key]:resolvedValue}));
+            else {
+              setModuleState(next);
+              const undo=localUndo(key,before,next,()=>moduleStateRef.current,restored=>{
+                if(Object.prototype.hasOwnProperty.call(restored,key)) moduleContext.setState(key,restored[key]);
+                else delete moduleContext.createStateProxy()[key];
+                moduleStateRef.current=restored;
+                setModuleState(restored);
+              });
+              if(undo) {
+                setToast(null);
+                showSnack(action.undoMessage,action.duration,undo,next);
+              }
+            }
           }
           break;
 
+        case 'confirm':
+          setConfirmation({id:++confirmationId.current,action});
+          break;
+
         case 'api_call':
-          if (action.dataSource && schema?.dataSources?.[action.dataSource]) {
+          if (!action.dataSource || !schema?.dataSources?.[action.dataSource]) {
+            if (action.onError) executeActions(action.onError);
+          } else {
             const ds = schema.dataSources[action.dataSource];
             // Use moduleStateRef.current (synchronously updated) instead of stale moduleState
+            const complete = (ok?: boolean) => {
+              if (!submission.active || ok === undefined) return;
+              const callbacks = ok ? action.onSuccess : action.onError;
+              if (callbacks) executeActions(callbacks);
+            };
             const apiCallState = { ...moduleStateRef.current };
             if (action.params) {
               const resolvedParams = expressionEngine.resolveObjectExpressions(
@@ -638,16 +842,22 @@ export function ScreenRenderer({
                 Object.entries(resolvedParams).map(([k, v]) => [k, String(v)]),
               ).toString();
               const apiWithParams = ds.api.includes('?') ? `${ds.api}&${paramStr}` : `${ds.api}?${paramStr}`;
-              fetchDataSources({ [action.dataSource]: { ...ds, api: apiWithParams } }, apiCallState);
+              fetchDataSources({ [action.dataSource]: { ...ds, api: apiWithParams } }, apiCallState).then(complete);
             } else {
-              fetchDataSources({ [action.dataSource]: ds }, apiCallState);
+              fetchDataSources({ [action.dataSource]: ds }, apiCallState).then(complete);
             }
           }
           break;
 
         case 'api_submit': {
+          const errors=submissionErrors(schema?.body,action.bodyTemplate,moduleStateRef.current,i18nLocale,dataRef.current);
+          if(Object.keys(errors).length){
+            setValidationErrors(previous=>({...previous,...errors}));
+            break;
+          }
           if (!action.api) {
             screenLogger.warn('api_submit action missing api path', { moduleId });
+            if (action.onError) executeActions(action.onError);
             break;
           }
 
@@ -667,11 +877,12 @@ export function ScreenRenderer({
             resolvedBody = expressionEngine.resolveObjectExpressions(action.bodyTemplate, exprCtx);
           }
 
+          if (submission.held || !submission.active) break;
+          submission.held = true;
           // Execute the API call
           (async () => {
             try {
               setScreenLoading(true);
-              console.log('[SDK-DEBUG] api_submit:', submitMethod, resolvedApi, 'apiProxy:', !!apiProxy);
               dataBus.publish('sdk:api:submit', { moduleId, screenId, api: resolvedApi, method: submitMethod });
 
               const isAbsoluteApi = resolvedApi.startsWith('http://') || resolvedApi.startsWith('https://');
@@ -679,41 +890,49 @@ export function ScreenRenderer({
 
               if (apiProxy) {
                 response = isAbsoluteApi
-                  ? await apiProxy.requestAbsolute(resolvedApi, {
+                  ? await apiProxy.requestAbsolute(resolvedApi, { moduleId,
                       method: submitMethod,
                       body: resolvedBody,
                     })
-                  : await apiProxy.request(resolvedApi, {
+                  : await apiProxy.request(resolvedApi, { moduleId,
                       method: submitMethod,
                       body: resolvedBody,
                     });
               } else {
+                const fetchUrl = isAbsoluteApi ? resolvedApi : `${config.apiBaseUrl}${resolvedApi}`;
                 // Fallback to raw fetch when apiProxy is not available
                 const fetchOptions: RequestInit = {
                   method: submitMethod,
                   headers: {
                     Accept: 'application/json',
-                    Authorization: `Bearer ${config.authToken}`,
+                    ...(sameApiOrigin(config.apiBaseUrl, fetchUrl) ? { Authorization: `Bearer ${config.authToken}` } : {}),
                   },
                 };
                 if (resolvedBody && Object.keys(resolvedBody).length > 0 && submitMethod !== 'GET') {
                   fetchOptions.headers = { ...fetchOptions.headers as Record<string, string>, 'Content-Type': 'application/json' };
                   fetchOptions.body = JSON.stringify(resolvedBody);
                 }
-                const fetchUrl = isAbsoluteApi ? resolvedApi : `${config.apiBaseUrl}${resolvedApi}`;
                 const rawResponse = await fetch(fetchUrl, fetchOptions);
                 let data: unknown = null;
                 try { data = await rawResponse.json(); } catch { /* non-JSON response */ }
                 response = { ok: rawResponse.ok, status: rawResponse.status, data };
               }
 
+              if (!submission.active) return;
+              const pending = submitMethod !== 'GET' && [408, 502, 503, 504].includes(response.status);
+              submission.held = pending;
+              setUncertain(pending);
               setScreenLoading(false);
-              console.log('[SDK-DEBUG] api_submit response:', response.status, response.ok, JSON.stringify(response.data).slice(0, 200));
 
               // Store response data only on success (error responses should not pollute $data)
               const storeKey = action.responseKey ?? action.dataSource;
 
-              if (response.ok) {
+              const inbox=storeKey && inboxSource(schema?.body,storeKey);
+              if (response.ok && (!inbox || confirmsRead(response.data,resolvedBody.id))) {
+                if (inbox && storeKey) {
+                  reads.set(storeKey,(reads.get(storeKey)??0)+1);
+                  setSourceStatus(prev=>({...prev,[storeKey]:'Ready'}));
+                }
                 if (storeKey) {
                   dataRef.current = { ...dataRef.current, [storeKey]: response.data };
                   setData((prev) => ({ ...prev, [storeKey]: response.data }));
@@ -739,39 +958,17 @@ export function ScreenRenderer({
 
                 screenLogger.info('api_submit succeeded', { moduleId, api: resolvedApi, status: response.status });
               } else {
-                // Track change for sync even on failure (offline support)
-                if (action.sync?.trackChanges && action.sync.collection && syncEngine) {
-                  const entryId = `offline-${Date.now()}`;
-                  syncEngine.trackChange(action.sync.collection, entryId, resolvedBody);
-                  screenLogger.debug('Tracked offline change for sync', {
-                    collection: action.sync.collection, entryId,
-                  });
-                }
-
-                // Execute onError action(s)
-                if (action.onError) {
-                  executeActions(action.onError);
-                }
-
-                screenLogger.warn('api_submit failed', { moduleId, api: resolvedApi, status: response.status });
+                // Never replay rejected or indeterminate writes through offline sync.
+                if (action.onError) executeActions(action.onError);
+                screenLogger.warn('api_submit failed', { moduleId, status: response.status });
               }
-            } catch (err: unknown) {
+            } catch {
+              if (!submission.active) return;
               setScreenLoading(false);
-              const message = err instanceof Error ? err.message : String(err);
-              screenLogger.error('api_submit error', { moduleId, api: resolvedApi, error: message });
-
-              // Track change for sync on network error (offline support)
-              if (action.sync?.trackChanges && action.sync.collection && syncEngine) {
-                const entryId = `offline-${Date.now()}`;
-                syncEngine.trackChange(action.sync.collection, entryId, resolvedBody);
-                screenLogger.debug('Tracked offline change for sync (network error)', {
-                  collection: action.sync.collection, entryId,
-                });
-              }
-
-              if (action.onError) {
-                executeActions(action.onError);
-              }
+              submission.held = submitMethod !== 'GET';
+              setUncertain(submission.held);
+              screenLogger.error('api_submit could not be confirmed', { moduleId });
+              if (action.onError) executeActions(action.onError);
             }
           })();
           break;
@@ -794,33 +991,30 @@ export function ScreenRenderer({
           break;
 
         case 'validate': {
-          const rules = schema?.validation;
-          console.log('[SDK-DEBUG] validate: hasRules:', !!rules, 'hasOnValid:', !!action.onValid, 'onValidCount:', Array.isArray(action.onValid) ? action.onValid.length : 0);
-          if (!rules) {
-            // No validation rules on this screen — treat as all valid
-            if (action.onValid) {
-              console.log('[SDK-DEBUG] validate: no rules, executing onValid');
-              executeActions(action.onValid);
-            }
-            break;
-          }
-
-          const fieldsToValidate = action.fields ?? Object.keys(rules);
+          const rules = schema?.validation ?? {};
+          const { sensitive, bindings, formats } = fieldIndex(schema?.body,moduleStateRef.current,dataRef.current);
+          const fieldsToValidate = action.fields ?? Array.from(new Set([...Object.keys(rules), ...formats.keys()]));
           const newErrors: Record<string, string[]> = {};
           let allValid = true;
-
           for (const fieldId of fieldsToValidate) {
-            const fieldRules = rules[fieldId];
-            if (!fieldRules) continue;
-            const fieldValue = moduleStateRef.current[fieldId];
-            const result = validationEngineRef.current.validate(fieldValue, fieldRules);
-            if (!result.valid) {
+            const key = bindings.get(fieldId) ?? fieldId;
+            const fieldValue = sensitive.has(key) ? sensitiveValues.get(key) : moduleStateRef.current[key];
+            const format=formats.get(fieldId);
+            if(format && !validInput(format,fieldValue)){
+              newErrors[fieldId]=[formatError(format,i18nLocale)];
+              allValid=false;
+              continue;
+            }
+            const fieldRules=rules[fieldId];
+            if(!Array.isArray(fieldRules)) continue;
+            const result = validationEngineRef.current.validate(format?inputDecimal(format,fieldValue):fieldValue,fieldRules);
+          if (!result.valid) {
               newErrors[fieldId] = result.errors;
               allValid = false;
             }
           }
 
-          setValidationErrors(newErrors);
+          setValidationErrors(prev => mergeFieldErrors(prev,action.fields,newErrors));
 
           if (allValid) {
             // Execute onValid callback(s) — the primary chaining mechanism
@@ -882,14 +1076,12 @@ export function ScreenRenderer({
             screenLogger.warn('run_action ref not found', { moduleId, ref });
             break;
           }
-          for (const seqAction of actionSequence) {
-            // Propagate payload so sub-actions can resolve $event expressions
-            handleAction(action.payload ? { ...seqAction, payload: action.payload } : seqAction);
-          }
+          handleAction(actionSequence.map(item => action.payload ? { ...item, payload: action.payload } : item));
           break;
         }
 
         case 'show_toast': {
+          if(!submission.active || !feedbackScope.active) break;
           const toastMessage = action.message ?? '';
           if (!toastMessage) {
             screenLogger.warn('show_toast missing message', { moduleId });
@@ -917,6 +1109,13 @@ export function ScreenRenderer({
           }
 
           if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+          if(action.snackbar) {
+            setToast(null);
+            showSnack([resolvedTitle,resolvedMessage].filter(Boolean).join(' · '),action.duration);
+            dataBus.publish('sdk:toast:shown',{moduleId,screenId,variant:action.toastVariant ?? 'info'});
+            break;
+          }
+          dismissSnack();
           const toastDuration = action.duration ?? 3000;
           setToast({
             message: resolvedMessage,
@@ -977,7 +1176,7 @@ export function ScreenRenderer({
               // Store in state
               const storeKey = action.responseKey ?? 'mediaPick';
               moduleStateRef.current = { ...moduleStateRef.current, [storeKey]: result };
-              moduleContextRef.current.setState(storeKey, result);
+              moduleContext.setState(storeKey, result);
               setModuleState(prev => ({ ...prev, [storeKey]: result }));
 
               dataBus.publish('sdk:media:captured', { moduleId, source: action.mediaSource });
@@ -1012,7 +1211,7 @@ export function ScreenRenderer({
 
               const storeKey = action.responseKey ?? 'cameraCapture';
               moduleStateRef.current = { ...moduleStateRef.current, [storeKey]: result };
-              moduleContextRef.current.setState(storeKey, result);
+              moduleContext.setState(storeKey, result);
               setModuleState(prev => ({ ...prev, [storeKey]: result }));
 
               dataBus.publish('sdk:media:captured', { moduleId, source: 'camera_view' });
@@ -1029,14 +1228,23 @@ export function ScreenRenderer({
           screenLogger.warn('Unhandled action type', { action: action.action });
       }
     },
-    [moduleId, screenId, schema, config, moduleState, onNavigate, onBack, navigator, intentBridge, dataBus, apiProxy, expressionEngine],
+    [handoff, i18nIsRTL, checkout, verification, i18nLocale, submission, feedbackScope, showSnack, dismissSnack, moduleId, screenId, schema, config, sensitiveValues, moduleState, moduleContext, syncEngine, storage, onNavigate, onBack, navigator, intentBridge, dataBus, apiProxy, expressionEngine],
   );
+
+  // Wait for the render that owns the loaded schema. Initial closures cannot see
+  // its validation, named actions or data source definitions.
+  useEffect(() => {
+    if (!readyScreen || readyScreen !== schema) return;
+    setReadyScreen(null);
+    if (readyScreen.onLoad?.length) handleAction(readyScreen.onLoad);
+  }, [readyScreen, schema, handleAction]);
 
   // Handle state changes from input components
   const handleStateChange = useCallback((key: string, value: unknown) => {
-    moduleContextRef.current.setState(key, value);
+    if(!signatureKeys.current.has(key))moduleContext.setState(key, value);
+    moduleStateRef.current = { ...moduleStateRef.current, [key]: value };
     setModuleState((prev) => ({ ...prev, [key]: value }));
-  }, []);
+  }, [moduleContext]);
 
   // Emit screen change info to host app (for host-controlled headers)
   const resolvedTitleRef = useRef('');
@@ -1144,8 +1352,35 @@ export function ScreenRenderer({
       tenantId: config.tenantId,
     },
     designTokens,
+    sourceStatus,
+    registerRegion:register,
+    reloadSource:key=>{
+      const ds = schema.dataSources?.[key];
+      if (ds?.method === 'GET' && sourceStatus[key] !== 'Loading' && sourceStatus[key] !== 'Refreshing')
+        void fetchDataSources({[key]:ds},moduleStateRef.current,true);
+    },
+    submitBlocked: screenLoading || uncertain,
+    mapProvider:config.mapProvider,
+    requestForegroundLocation:config.requestForegroundLocation,
+    documentViewer:config.documentViewer,
+    mediaPlayer:config.mediaPlayer,
+    paymentStatus: checkout ? (payment && payment.owner===checkout.owner ? payment.status : 'checking') : 'unavailable',
+    refreshPayment: checkout?.session.refresh,
+    messaging:config.messaging,
+    signatureCapture:config.signatureCapture,
+    attachmentHandler:config.attachmentHandler,
+    resolveTextLink:name=>{
+      const targetScreenId=textDestination(name,schema.actions,linkScreens);
+      if(!targetScreenId) return;
+      try {
+        if(config.allowTextLink && config.allowTextLink({moduleId,screenId,targetScreenId})!==true) return;
+        return targetScreenId;
+      } catch {return;}
+    },
     onAction: handleAction,
+    rememberConfirmationFocus:restore=>{restoreConfirmationFocus.current=restore;},
     onStateChange: handleStateChange,
+    onSensitiveChange: (key, value) => { sensitiveValues.set(key, value); },
     validationRules: schema.validation,
     validationErrors,
     isRTL: i18nIsRTL,
@@ -1199,19 +1434,40 @@ export function ScreenRenderer({
   // Pass header visibility so safe_area_view can avoid double top padding
   renderContext.headerVisible = headerVisible;
 
+  const regions = screenRegions(schema.body.children ?? []);
+  const hasBars = regions.top.length > 0 || regions.bottom.length > 0;
+  const renderBar = (bar: SchemaNode, index: number) => {
+    const element = schemaInterpreter.interpret(bar,renderContext);
+    return element && React.cloneElement(element,{key:'bar-'+(bar.placement ?? 'bottom')+'-'+index});
+  };
+  const topBars = regions.top.map(renderBar).filter(Boolean);
+  const bottomBars = regions.bottom.filter(node=>node.type === 'action_bar').map(renderBar).filter(Boolean);
+  const floating = regions.bottom.find(node=>node.type === 'button');
+  const action = floating && schemaInterpreter.interpret(floating,renderContext);
+  if (action) {
+    const insets = getSafeAreaInsets();
+    bottomBars.unshift(React.createElement(SDKView,{key:'floating-action',pointerEvents:'box-none',
+      style:{direction:renderContext.isRTL?'rtl':'ltr',paddingTop:8,
+        paddingBottom:bottomBars.length?8:insets.bottom+12,paddingLeft:insets.left+16,paddingRight:insets.right+16}},
+      action));
+  }
+  renderContext.topBarVisible = !!topBars.length;
+  renderContext.bottomBarVisible = !!bottomBars.length;
+
   // Detect tab navigator to adjust layout strategy
-  const hasTabNavigator = containsTabNavigator(schema?.body);
+  const body = hasBars ? {...schema.body, children:regions.body} : schema.body;
+  const hasTabNavigator = containsTabNavigator(body);
 
   // For tab screens, inject flex: 1 into the body node so the root column
   // fills the container. Without this, ColumnComponent has auto height and
   // flex: 1 children (SafeAreaView, TabNavigator) collapse to 0.
-  let effectiveSchema = schema;
+  let effectiveSchema = hasBars ? {...schema,body} : schema;
   if (hasTabNavigator && schema.body) {
     const bodyStyle = (schema.body.style ?? {}) as Record<string, unknown>;
     if (!bodyStyle.flex) {
       effectiveSchema = {
         ...schema,
-        body: { ...schema.body, style: { ...bodyStyle, flex: 1 } },
+        body: { ...body, style: { ...bodyStyle, flex: 1 } },
       };
     }
   }
@@ -1278,6 +1534,7 @@ export function ScreenRenderer({
         behavior: Platform.OS === 'ios' ? 'padding' as const : undefined,
         keyboardVerticalOffset: headerVisible ? 56 : 0,
       },
+      ...topBars,
       // Tab screens: use plain SDKView (tab panes have their own inner scroll).
       // Non-tab screens: use SDKScrollView for normal page scrolling.
       hasTabNavigator
@@ -1295,7 +1552,45 @@ export function ScreenRenderer({
             },
             screenContent,
           ),
+      notice && <SDKView style={{backgroundColor:'#182337',marginHorizontal:12,marginVertical:6,borderRadius:14,
+        paddingHorizontal:14,flexDirection:'row',alignItems:'center',direction:i18nIsRTL?'rtl':'ltr',
+        marginBottom:bottomBars.length?6:safeAreaInsets.bottom+6}}>
+        <SDKText accessibilityLiveRegion="polite" style={{flex:1,color:'#fff',paddingVertical:12}}>{notice.message}</SDKText>
+        {notice.undo && <SDKTouchableOpacity accessibilityRole="button" onPress={()=>finishSnack(true)}
+          style={{minWidth:48,minHeight:48,justifyContent:'center',paddingHorizontal:8}}>
+          <SDKText style={{color:'#91F3D4',fontWeight:'700'}}>{i18nIsRTL?'تراجع':'Undo'}</SDKText>
+        </SDKTouchableOpacity>}
+        <SDKTouchableOpacity accessibilityRole="button" accessibilityLabel={i18nIsRTL?'إغلاق':'Dismiss'} onPress={()=>finishSnack()}
+          style={{minWidth:48,minHeight:48,justifyContent:'center',alignItems:'center'}}>
+          <SDKText style={{color:'#fff',fontSize:22}}>×</SDKText>
+        </SDKTouchableOpacity>
+      </SDKView>,
+      ...bottomBars,
     ),
+    ...Object.entries(sourceStatus).filter(([key, status]) => status && !owners.has(key)).map(([key, status]) =>
+      React.createElement(SDKView, { key },
+        React.createElement(SDKText, { accessibilityLiveRegion: 'polite' }, key + ' · ' + status),
+        status !== 'Loading' && status !== 'Refreshing' && React.createElement(SDKTouchableOpacity, {
+          accessibilityRole: 'button', onPress: () => handleAction({ action: 'api_call', dataSource: key }),
+          style: { padding: 14 },
+        }, React.createElement(SDKText, null, 'Retry')))),
+    confirmation && React.createElement(ConfirmationDialog, {
+      key:confirmation.id, action:confirmation.action, ar:!!i18nIsRTL,
+      finish:actions=>{
+        const restore=restoreConfirmationFocus.current;
+        restoreConfirmationFocus.current=null;
+        setConfirmation(null);
+        restore?.();
+        if(actions) handleAction(actions);
+      },
+    }),
+    uncertain && React.createElement(SDKView, { style: { padding: 16 } },
+      React.createElement(SDKText, { accessibilityRole: 'alert' },
+        'Check the service for this request before retrying.'),
+      React.createElement(SDKTouchableOpacity, {
+        accessibilityRole: 'button', style: { paddingVertical: 14 },
+        onPress: () => { submission.held = false; setUncertain(false); },
+      }, React.createElement(SDKText, null, 'I confirmed it was not processed'))),
     // Loading overlay
     screenLoading
       ? React.createElement(

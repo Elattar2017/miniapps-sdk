@@ -18,9 +18,13 @@ export interface ModuleManifest {
   permissions: ModulePermissions;
   minSDKVersion: string;
   signature: string;
+  signatureVersion?: 2;
+  screenHashes?: Record<string, string>;
   author?: string;
   signedAt?: number;
   tags?: string[];
+  /** Platform plan identifiers. The subscriber catalog applies these before listing. */
+  requiredPlans?: string[];
   requiredTiers?: string[];
   /** Encrypted factory URL — SDK sends host authToken + moduleId here to acquire a module-scoped API token (AES-256-GCM encrypted, decrypted by SDK at runtime) */
   externalTokenFactoryURL?: string;

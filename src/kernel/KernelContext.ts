@@ -36,7 +36,7 @@ export interface KernelInstance {
   getPolicyEngine(): PolicyEngine;
   getModuleRegistry(): ModuleRegistry;
   getAPIProxy(): APIProxy | null;
-  getSyncEngine(): SyncEngine | null;
+  getSyncEngine(moduleId?: string): SyncEngine | null;
 }
 
 /** Value carried by KernelContext */

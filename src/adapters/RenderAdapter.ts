@@ -10,6 +10,7 @@
 
 import React from 'react';
 import {
+  Switch as SDKSwitch,
   View as RNView,
   Text as RNText,
   Image as RNImage,
@@ -105,17 +106,15 @@ SDKScrollView.displayName = 'SDKScrollView';
  * behind a named alias. Components consuming this should use
  * `SDKFlatList` instead of importing from 'react-native'.
  */
-function SDKFlatList<T>(props: FlatListProps<T>): React.ReactElement {
-  return React.createElement(RNFlatList as React.ComponentType<FlatListProps<T>>, props);
-}
-SDKFlatList.displayName = 'SDKFlatList';
+// Keep the native ref and generic item type for scrollToOffset and scrollToIndex.
+const SDKFlatList = RNFlatList;
 
 /**
  * Stable TouchableOpacity wrapper.
  */
-const SDKTouchableOpacity = React.forwardRef<typeof RNTouchableOpacity, TouchableOpacityProps>(
+const SDKTouchableOpacity = React.forwardRef<React.ElementRef<typeof RNTouchableOpacity>, TouchableOpacityProps>(
   function SDKTouchableOpacity(props, ref) {
-    return React.createElement(RNTouchableOpacity, { ...props, ref } as TouchableOpacityProps);
+    return React.createElement(RNTouchableOpacity, { ...props, ref });
   },
 );
 SDKTouchableOpacity.displayName = 'SDKTouchableOpacity';
@@ -209,6 +208,7 @@ export {
   SDKView,
   SDKText,
   SDKImage,
+  SDKSwitch,
   SDKTextInput,
   SDKScrollView,
   SDKFlatList,

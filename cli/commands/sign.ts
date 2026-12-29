@@ -2,19 +2,19 @@
  * CLI Sign Command - Sign module manifests with PKI key
  * @module cli/commands/sign
  *
- * Computes an RSA-SHA256 signature over the module's core fields
- * (id, version, screens) and writes the signature back into the
- * manifest file.
+ * Signs the complete version 2 manifest and the hashes of the local screens.
  *
  * Usage:
- *   sdk sign --key <path-to-pem>
- *   sdk sign --manifest ./path/to/manifest.json --key ./key.pem
- *   SDK_SIGN_KEY=./key.pem sdk sign
+ *   miniapps-sdk sign --key <path-to-pem>
+ *   miniapps-sdk sign --manifest ./path/to/manifest.json --key ./key.pem
+ *   SDK_SIGN_KEY=./key.pem miniapps-sdk sign
  */
 
+import { screenIssues } from '../../src/schema/screen-contract';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { canonicalJson, releasePayload } from '../../src/modules/releasePayload';
 
 interface SignOptions {
   key?: string;
@@ -26,7 +26,7 @@ interface SignOptions {
  *
  * 1. Reads the manifest JSON (from --manifest or ./manifest.json)
  * 2. Reads the PEM private key (from --key or SDK_SIGN_KEY env var)
- * 3. Computes RSA-SHA256 signature over { id, version, screens }
+ * 3. Computes the version 2 release signature
  * 4. Writes the signature field back into the manifest file
  * 5. Prints a fingerprint (first 16 hex chars of SHA-256 of signature)
  *
@@ -38,7 +38,7 @@ export function signCommand(options: SignOptions): void {
   // 1. Read manifest
   if (!fs.existsSync(manifestPath)) {
     console.error(`Error: Manifest not found at ${manifestPath}`);
-    console.error('Run "sdk init" first or specify --manifest path');
+    console.error('Run "miniapps-sdk init" first or specify --manifest path');
     process.exit(1);
   }
 
@@ -67,18 +67,21 @@ export function signCommand(options: SignOptions): void {
     process.exit(1);
   }
 
-  // 3. Compute content hash over core fields (including permissions, entryScreen, minSDKVersion)
-  const contentToSign = JSON.stringify({
-    id: manifest['id'],
-    version: manifest['version'],
-    screens: manifest['screens'],
-    permissions: manifest['permissions'],
-    entryScreen: manifest['entryScreen'],
-    minSDKVersion: manifest['minSDKVersion'],
-  });
-
-  // 4. Sign with RSA-SHA256
   try {
+    const screens = manifest['screens'];
+    if (!Array.isArray(screens)) throw new Error('Expected an ordered screen list');
+    manifest['signatureVersion'] = 2;
+    manifest['screenHashes'] = Object.fromEntries(screens.map(id => {
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(id)) throw new Error('Invalid screen ID');
+      const file = path.join(path.dirname(manifestPath), 'screens', id + '.screen.json');
+      const body = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const errors = screenIssues(body);
+      if (errors.length) throw new Error(id + ' ' + errors.join(', '));
+      return [id, crypto.createHash('sha256').update(canonicalJson(body)).digest('hex')];
+    }));
+    manifest['assets'] ??= {};
+    delete manifest['mockApis'];
+    const contentToSign = releasePayload(manifest);
     const signer = crypto.createSign('RSA-SHA256');
     signer.update(contentToSign);
     const signature = signer.sign(privateKey, 'base64');

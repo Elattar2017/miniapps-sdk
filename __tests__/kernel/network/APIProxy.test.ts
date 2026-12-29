@@ -270,6 +270,31 @@ describe('APIProxy', () => {
   // ---------------------------------------------------------------------------
 
   describe('retries', () => {
+    it.each(['POST', 'PATCH', 'PUT', 'DELETE'])('does not replay %s after a 503 or lost response', async method => {
+      mockFetch.mockResolvedValueOnce(mockResponse(503, {})).mockRejectedValueOnce(new Error('Connection lost'));
+      const options = { method, retries: 2, body: { id: 1 } };
+      expect((await proxy.request('/action', options)).status).toBe(503);
+      expect((await proxy.requestAbsolute('https://service.invalid/action', options)).status).toBe(0);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('bounds a stalled response body and stops after timeout', async () => {
+      const response = mockResponse(200, {});
+      response.json = () => new Promise(() => {});
+      mockFetch.mockResolvedValueOnce(response);
+      const pending = proxy.request('/slow', { timeout: 50 });
+      await jest.advanceTimersByTimeAsync(50);
+      expect(await pending).toMatchObject({ ok: false, status: 0 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('stops on transport cancellation even when the message is localized', async () => {
+      mockFetch.mockRejectedValueOnce(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
+      expect((await proxy.request('/cancelled')).status).toBe(0);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
     it('retries on 5xx errors up to maxRetries (default 2)', async () => {
       mockFetch
         .mockResolvedValueOnce(mockResponse(500, { error: 'fail' }))

@@ -17,8 +17,8 @@ export const SafeAreaViewComponent: React.FC<SchemaComponentProps> = ({ node, co
   const style: Record<string, unknown> = {
     flex: 1,
     // Skip top padding if SDK header is already handling safe area
-    ...(edges.includes('top') && !context.headerVisible ? { paddingTop: insets.top } : {}),
-    ...(edges.includes('bottom') ? { paddingBottom: insets.bottom } : {}),
+    ...(edges.includes('top') && !context.headerVisible && !context.topBarVisible ? { paddingTop: insets.top } : {}),
+    ...(edges.includes('bottom') && !context.bottomBarVisible ? { paddingBottom: insets.bottom } : {}),
     ...(edges.includes('left') ? { paddingLeft: insets.left } : {}),
     ...(edges.includes('right') ? { paddingRight: insets.right } : {}),
     ...(node.style ?? {}),

@@ -1,0 +1,199 @@
+{
+  "type": "conditional",
+  "condition": "$data.receipt.currency != null && $data.receipt.currency !== '' && $data.receipt.subtotal != null && $data.receipt.subtotal !== '' && $data.receipt.total != null && $data.receipt.total !== ''",
+  "then": {
+    "type": "column",
+    "gap": 14,
+    "style": {
+      "padding": 16
+    },
+    "children": [
+      {
+        "type": "text",
+        "value": "Order summary",
+        "style": {
+          "fontSize": 21,
+          "fontWeight": "700"
+        }
+      },
+      {
+        "type": "repeater",
+        "dataSource": "$data.receipt.items",
+        "emptyMessage": "No item details",
+        "style": {
+          "gap": 10
+        },
+        "template": {
+          "type": "column",
+          "gap": 3,
+          "children": [
+            {
+              "type": "row",
+              "justifyContent": "space-between",
+              "alignItems": "center",
+              "wrap": true,
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "value": "$item.label",
+                  "style": {
+                    "fontSize": 15,
+                    "fontWeight": "500",
+                    "flexShrink": 1
+                  }
+                },
+                {
+                  "type": "text",
+                  "value": "${$item.amount} ${$data.receipt.currency}",
+                  "style": {
+                    "fontSize": 15,
+                    "fontWeight": "600",
+                    "flexShrink": 1
+                  }
+                }
+              ]
+            },
+            {
+              "type": "conditional",
+              "condition": "$item.detail",
+              "then": {
+                "type": "text",
+                "value": "$item.detail",
+                "style": {
+                  "fontSize": 13
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "row",
+        "justifyContent": "space-between",
+        "alignItems": "center",
+        "wrap": true,
+        "gap": 8,
+        "children": [
+          {
+            "type": "text",
+            "value": "Subtotal",
+            "style": {
+              "fontSize": 15,
+              "fontWeight": "500",
+              "flexShrink": 1
+            }
+          },
+          {
+            "type": "text",
+            "value": "${$data.receipt.subtotal} ${$data.receipt.currency}",
+            "style": {
+              "fontSize": 15,
+              "fontWeight": "600",
+              "flexShrink": 1
+            }
+          }
+        ]
+      },
+      {
+        "type": "conditional",
+        "condition": "$data.receipt.discount != null && $data.receipt.discount !== ''",
+        "then": {
+          "type": "row",
+          "justifyContent": "space-between",
+          "alignItems": "center",
+          "wrap": true,
+          "gap": 8,
+          "children": [
+            {
+              "type": "text",
+              "value": "Discount",
+              "style": {
+                "fontSize": 15,
+                "fontWeight": "500",
+                "flexShrink": 1
+              }
+            },
+            {
+              "type": "text",
+              "value": "${$data.receipt.discount} ${$data.receipt.currency}",
+              "style": {
+                "fontSize": 15,
+                "fontWeight": "600",
+                "flexShrink": 1
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "conditional",
+        "condition": "$data.receipt.fees != null && $data.receipt.fees !== ''",
+        "then": {
+          "type": "row",
+          "justifyContent": "space-between",
+          "alignItems": "center",
+          "wrap": true,
+          "gap": 8,
+          "children": [
+            {
+              "type": "text",
+              "value": "Fees",
+              "style": {
+                "fontSize": 15,
+                "fontWeight": "500",
+                "flexShrink": 1
+              }
+            },
+            {
+              "type": "text",
+              "value": "${$data.receipt.fees} ${$data.receipt.currency}",
+              "style": {
+                "fontSize": 15,
+                "fontWeight": "600",
+                "flexShrink": 1
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "row",
+        "justifyContent": "space-between",
+        "alignItems": "center",
+        "wrap": true,
+        "gap": 8,
+        "children": [
+          {
+            "type": "text",
+            "value": "Total",
+            "style": {
+              "fontSize": 18,
+              "fontWeight": "700",
+              "flexShrink": 1
+            }
+          },
+          {
+            "type": "text",
+            "value": "${$data.receipt.total} ${$data.receipt.currency}",
+            "style": {
+              "fontSize": 19,
+              "fontWeight": "700",
+              "flexShrink": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "else": {
+    "type": "text",
+    "value": "Summary unavailable. Refresh to try again."
+  }
+}

@@ -197,3 +197,16 @@ describe('PKIVerifier', () => {
     });
   });
 });
+
+it('requires an active registry certificate in strict mode', async () => {
+  const verifySignature = jest.fn().mockResolvedValue(true);
+  const verifier = new PKIVerifier({ requireVerifiedModules: true,
+    cryptoAdapter: { verifySignature } as unknown as import('../../src/types').ICryptoAdapter });
+  const manifest = createValidManifest({ signingCertFingerprint: 'fixture', signingPublicKey: 'test',
+    signatureVersion: 2, screenHashes: { main: 'a'.repeat(64) } });
+  expect((await verifier.verifyModuleSignature(manifest)).valid).toBe(false);
+  expect((await verifier.verifyModuleSignature({ ...manifest, certStatus: 'expired' })).valid).toBe(false);
+  expect(verifySignature).not.toHaveBeenCalled();
+  expect((await verifier.verifyModuleSignature({ ...manifest, certStatus: 'valid' })).valid).toBe(true);
+  expect(verifySignature).toHaveBeenCalledTimes(1);
+});

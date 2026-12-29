@@ -1,5 +1,6 @@
 {
   "id": "home",
+  "schemaVersion": 2,
   "title": "{{MODULE_DISPLAY_NAME}}",
   "body": {
     "type": "column",

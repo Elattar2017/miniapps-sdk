@@ -1,26 +1,32 @@
+import {useFormControl} from '../form-scope';
 /**
  * CheckboxComponent - Toggle checkbox with label
  * @module schema/components/CheckboxComponent
  */
 
+import { emitChange } from './field-change';
+import { fieldModel } from '../field-model';
 import React, { useCallback } from 'react';
 import { SDKView, SDKText, SDKTouchableOpacity } from '../../adapters';
 import type { SchemaComponentProps } from '../../types';
 
 export const CheckboxComponent: React.FC<SchemaComponentProps> = ({ node, context }) => {
+  const formRef = useFormControl(node.id);
   const label = node.label ?? '';
   const isDisabled = Boolean(node.disabled) && node.disabled !== 'false';
-  const currentValue = Boolean(context.state[node.id ?? '']);
+  const { key } = fieldModel(node);
+  const currentValue = Boolean(context.state[key ?? '']);
 
   const primaryColor = context.designTokens.colors.primary;
   const textColor = context.designTokens.colors.text ?? '#111827';
   const borderColor = context.designTokens.colors.border ?? '#E5E7EB';
 
   const handlePress = useCallback(() => {
-    if (!isDisabled && node.id) {
-      context.onStateChange(node.id, !currentValue);
-    }
-  }, [isDisabled, node.id, currentValue, context]);
+    if (isDisabled) return;
+    const value = !currentValue;
+    if (key) context.onStateChange(key, value);
+    emitChange(context, node.onChange, value);
+  }, [isDisabled, key, node.onChange, currentValue, context]);
 
   const checkboxIndicator = React.createElement(
     SDKView,
@@ -70,7 +76,7 @@ export const CheckboxComponent: React.FC<SchemaComponentProps> = ({ node, contex
   return React.createElement(
     SDKTouchableOpacity,
     {
-      onPress: handlePress,
+      ref: formRef, onPress: handlePress,
       disabled: isDisabled,
       activeOpacity: 0.7,
       style: {
@@ -86,6 +92,8 @@ export const CheckboxComponent: React.FC<SchemaComponentProps> = ({ node, contex
     },
     checkboxIndicator,
     labelElement,
+    ...(context.validationErrors?.[node.id ?? key ?? ''] ?? []).map((error, i) =>
+      React.createElement(SDKText, { key: i, accessibilityRole: 'alert', style: { color: '#B91C1C' } }, error)),
   );
 };
 

@@ -44,7 +44,7 @@ export function ActionZone({
     async function fetchModules() {
       try {
         actionLogger.info('Fetching module list for ActionZone', { zoneId });
-        const list = await moduleLoader.loadModuleList();
+        const list = await moduleLoader.loadModuleList(30_000);
 
         if (cancelled) return;
 
@@ -75,6 +75,7 @@ export function ActionZone({
               userId: config.userId,
               tenantId: config.tenantId,
               roles: userRoles,
+              attributes: { plan: config.subscription?.tier },
               resource: `module:${mod.id}`,
               action: 'view',
               moduleId: mod.id,
@@ -83,8 +84,8 @@ export function ActionZone({
               policyChecked.push(mod);
             }
           } catch {
-            // On policy error, include module (fail-open for view)
-            policyChecked.push(mod);
+            // A subscriber zone must not render a module with an unresolved decision.
+            if (!config.subscriberCatalog) policyChecked.push(mod);
           }
         }
 
@@ -143,6 +144,7 @@ export function ActionZone({
           userId: config.userId,
           tenantId: config.tenantId,
           roles: userRoles,
+          attributes: { plan: config.subscription?.tier },
           resource: `module:${moduleId}`,
           action: 'open',
           moduleId,
@@ -152,6 +154,7 @@ export function ActionZone({
           return;
         }
       } catch (err) {
+        if (config.subscriberCatalog) return;
         actionLogger.warn('Policy check failed, allowing open', { moduleId, error: String(err) });
       }
 
@@ -161,7 +164,11 @@ export function ActionZone({
         // Load the manifest to get entryScreen
         const manifest = await moduleLoader.loadManifest(moduleId);
 
-        // Register the module if not already registered
+        // Adopt a newer release at the next open, never during screen navigation.
+        const previous = moduleRegistry.get(moduleId);
+        if (previous?.manifest && previous.manifest.version !== manifest.version) {
+          moduleRegistry.unregister(moduleId);
+        }
         if (!moduleRegistry.get(moduleId)) {
           moduleRegistry.register(manifest);
         }

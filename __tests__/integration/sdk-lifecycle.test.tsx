@@ -150,7 +150,9 @@ jest.mock('../../src/kernel/errors/ErrorBoundary', () => ({
 // Imports (must come after mocks are set up)
 // ---------------------------------------------------------------------------
 
-import { SDKProvider } from '../../src/components/SDKProvider';
+import { ActionZone } from '../../src/components/ActionZone';
+import { useKernel } from '../../src/kernel/KernelContext';
+import { useSDK, SDKProvider } from '../../src/components/SDKProvider';
 import { ScreenRenderer } from '../../src/components/ScreenRenderer';
 
 // ---------------------------------------------------------------------------
@@ -295,7 +297,7 @@ function setupMockFetch(overrides?: {
     }
 
     // Module list
-    if (urlStr.endsWith('/api/modules') || urlStr.match(/\/api\/modules$/)) {
+    if (urlStr.endsWith('/api/modules') || urlStr.endsWith('/api/sdk/modules')) {
       return Promise.resolve({
         ok: true,
         status: 200,
@@ -325,7 +327,8 @@ function setupMockFetch(overrides?: {
         } as Response);
       }
 
-      if (urlStr.endsWith('/screens/home')) {
+      const screenPath = urlStr.split('?')[0];
+      if (screenPath.endsWith('/screens/home')) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -333,7 +336,7 @@ function setupMockFetch(overrides?: {
           headers: new Headers(),
         } as Response);
       }
-      if (urlStr.endsWith('/screens/detail')) {
+      if (screenPath.endsWith('/screens/detail')) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -343,7 +346,7 @@ function setupMockFetch(overrides?: {
       }
 
       // Generic screen by extracting screen id
-      const screenMatch = urlStr.match(/\/screens\/(.+)$/);
+      const screenMatch = screenPath.match(/\/screens\/(.+)$/);
       if (screenMatch) {
         const screenId = screenMatch[1];
         if (screenId === 'home') {
@@ -444,6 +447,43 @@ function findByText(tree: ReactTestRenderer, text: string): any[] {
 // ---------------------------------------------------------------------------
 
 describe('SDK Lifecycle Integration', () => {
+  it('shares the boot catalog across zones and refreshes it on a subscriber switch', async () => {
+    const opened = jest.fn();
+    const config = createValidConfig({ subscriberCatalog: true, lazyModules: true });
+    const zone = { type: 'actions' as const, position: 'top' as const };
+    function Home() {
+      const sdk = useSDK();
+      const { moduleRegistry } = useKernel();
+      expect(sdk.moduleRegistry).toBe(moduleRegistry);
+      return React.createElement(React.Fragment, null, ...['first', 'second'].map(zoneId =>
+        React.createElement(ActionZone, { key: zoneId, zoneId, zoneConfig: zone, onModuleOpen: opened })));
+    }
+    const first = setupMockFetch();
+    const tree = await renderAndBoot(config, React.createElement(Home));
+    try {
+      expect(findByText(tree, 'Test Module')).toHaveLength(2);
+      expect(first.mock.calls.filter(([url]) => String(url).endsWith('/api/sdk/modules'))).toHaveLength(1);
+      expect(first.mock.calls.some(([url]) => String(url).endsWith('/manifest'))).toBe(false);
+      await act(async () => { await findByType(tree, 'SDKTouchableOpacity')[0].props.onPress(); });
+      expect(opened).toHaveBeenCalledWith('com.test.module', 'home');
+      expect(first.mock.calls.filter(([url]) => String(url).endsWith('/manifest'))).toHaveLength(1);
+
+      const second = setupMockFetch({ moduleList: [{ ...MODULE_LIST_RESPONSE[0], name: 'New plan' }] });
+      const authToken = createMockJWT({ sub: 'user-1', tenantId: 'test-tenant', planId: 'new',
+        iss: 'test-issuer', aud: 'sdk', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
+      await act(async () => {
+        tree.update(React.createElement(SDKProvider, { ...config, authToken }, React.createElement(Home)));
+      });
+      expect(findByText(tree, 'Test Module')).toHaveLength(0);
+      expect(findByText(tree, 'New plan')).toHaveLength(2);
+      const requests = second.mock.calls.filter(([url]) => String(url).endsWith('/api/sdk/modules'));
+      expect(requests).toHaveLength(1);
+      expect(requests[0][1]?.headers).toMatchObject({ Authorization: 'Bearer ' + authToken });
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  });
+
   describe('Boot lifecycle', () => {
     it('should show loading state initially then render children after boot', async () => {
       setupMockFetch();

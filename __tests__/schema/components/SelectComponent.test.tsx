@@ -273,3 +273,17 @@ describe('SelectComponent', () => {
     expect(tree!.toJSON()).toBeTruthy();
   });
 });
+
+it('names the selected field and reports checked state for its radio options', () => {
+  const node = makeNode({label:'Topic'});
+  const context = makeContext({state:{'test-select':'a'}});
+  let view: ReactTestRenderer;
+  act(() => { view = create(React.createElement(SelectComponent, {node,context})); });
+  const trigger = view!.root.findAllByProps({accessibilityRole:'button'})[0];
+  expect(trigger.props.accessibilityLabel).toBe('Topic, Option A');
+  act(() => trigger.props.onPress());
+  const radios = view!.root.findAllByProps({accessibilityRole:'radio'});
+  expect(radios.find(el => el.props.accessibilityLabel === 'Option A')?.props.accessibilityState.checked).toBe(true);
+  expect(radios.find(el => el.props.accessibilityLabel === 'Option B')?.props.accessibilityState.checked).toBe(false);
+  act(() => view.unmount());
+});

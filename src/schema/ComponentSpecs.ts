@@ -7,7 +7,7 @@
 import type { ComponentSpec } from '../types';
 
 /**
- * Complete specification map for all 15 built-in component types.
+ * Complete specification map for built-in component types.
  * This is the canonical reference used by the registry, validator, and CLI.
  */
 export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
@@ -24,6 +24,7 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
         required: true,
         description: 'Text content or expression',
       },
+      blocks:{type:'array',required:false,description:'Paragraphs, bullet or numbered items. Use literal spans with bold, italic and named screen links. Value is plain fallback text.'},
       numberOfLines: {
         type: 'number',
         required: false,
@@ -46,9 +47,15 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     category: 'display',
     description: 'Displays an image from a URL or asset reference',
     props: {
+      avatar: {type:'boolean',required:false,description:'Circular profile photo. Use the full name as alt text. Source is optional.'},
+      avatarSize: {type:'number',required:false,description:'Avatar diameter from 32 to 120, default 48'},
+      avatarFallback: {type:'string',required:false,enum:['icon','initials'],description:'Display a profile icon or initials when the photo is unavailable'},
+      aspectRatio: {type:'string',required:false,description:'Width to height, e.g. 16:9. Leave height unset.'},
+      fallbackSource: {type:'string',required:false,description:'Backup image URL or asset reference'},
+      zoomable: {type:'boolean',required:false,description:'Open the full-screen viewer. Requires alt text instead of an onPress action.'},
       source: {
         type: 'string',
-        required: true,
+        required: false,
         description: 'Image URL or asset reference',
       },
       resizeMode: {
@@ -98,6 +105,15 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     styles: ['margin', 'marginTop', 'marginBottom', 'marginHorizontal', 'marginVertical', 'opacity'],
   },
 
+  inline_banner: {
+    type:'inline_banner',category:'display',description:'Persistent notice with optional GET retry',children:false,dataBindable:true,
+    props: {
+      value: {type:'string',required:true,description:'Persistent message or connection error'},
+      tone: {type:'string',required:false,enum:['info','success','warning','error'],description:'Defaults to info, or error for a linked source'},
+      dataSource: {type:'string',required:false,description:'Optional GET source. Show only on failure and retry until resolved'},
+      retryLabel: {type:'string',required:false,description:'Retry button label'},
+    }, events:[], styles:[],
+  },
   badge: {
     type: 'badge',
     category: 'display',
@@ -294,6 +310,8 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     category: 'input',
     description: 'Text input field with validation support',
     props: {
+      id: { type: 'string', required: false, description: 'Stable validation field ID' },
+      bind: { type: 'string', required: false, description: 'State key or $state.key' },
       placeholder: {
         type: 'string',
         required: false,
@@ -304,10 +322,19 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
         required: false,
         description: 'Bound value expression (e.g., $state.fieldName)',
       },
+      suggestionsSource:{type:'string',required:false,description:'Static GET source of suggested strings. Manual input stays available.'},
+      multiline: { type: 'boolean', required: false, description: 'Allow line breaks' },
+      maxLength: { type: 'number', required: false, description: 'Maximum text length' },
+      inputFormat: {type:'string',required:false,enum:['text','number','currency','phone'],description:'Save text, an exact decimal string, money in minor units, or a phone string with optional +'},
+      currencyCode: {type:'string',required:false,description:'Three uppercase letters, e.g. EGP'},
+      fractionDigits: {type:'number',required:false,description:'0–12 places. Defaults to 2 for currency and 6 for numbers'},
+      minValue: {type:'number',required:false,description:'Inclusive minimum in major units'},
+      maxValue: {type:'number',required:false,description:'Inclusive maximum in major units'},
       keyboardType: {
         type: 'string',
         required: false,
         enum: ['default', 'numeric', 'email-address', 'phone-pad'],
+        defaultValue: 'default',
         description: 'Keyboard type for mobile input',
       },
       secureEntry: {
@@ -340,6 +367,10 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     category: 'action',
     description: 'Touchable button with label and optional loading/disabled state',
     props: {
+      icon: { type: 'string', required: false, description: 'Icon name, e.g. add, edit or search' },
+      iconPosition: { type: 'string', required: false, enum: ['left','right'], description: 'Side of the visible label' },
+      iconOnly: { type: 'boolean', required: false, description: 'Hide the text but keep label as the accessible name' },
+      floating: { type: 'boolean', required: false, description: 'Pin at the bottom end. Place directly under the screen layout' },
       label: {
         type: 'string',
         required: true,
@@ -416,6 +447,53 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     ],
   },
 
+  carousel: {
+    type:'carousel',category:'layout',description:'Manual swipe pager with previous and next controls',children:true,dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique pager ID'},
+      label:{type:'string',required:true,description:'Accessible carousel name'},
+      bind:{type:'string',required:false,description:'State key for the zero-based page index. Defaults to ID'},
+      gallery:{type:'boolean',required:false,description:'Image pages only. Show nearby thumbnails and enable full-screen zoom.'},
+      pageHeight:{type:'number',required:false,description:'Page height from 80 to 1200, default 220'},
+      initialPage:{type:'number',required:false,description:'Starting index before saved state, counting from zero'},
+      dataSource:{type:'string',required:false,description:'Optional array source. Use one child as the repeated page with $item and $index'},
+      emptyMessage:{type:'string',required:false,description:'Message for an empty array'},
+      prevLabel:{type:'string',required:false,description:'Previous page label'},
+      nextLabel:{type:'string',required:false,description:'Next page label'},
+    },events:['onChange'],styles:[],
+  },
+  stack: {
+    type: 'stack', category: 'layout', description: 'Stack for layered content in reading order', children: true, dataBindable: false,
+    props: {
+      stackHeight: { type: 'number', required: false, description: 'Height from 48 to 1600. Defaults to 240.' },
+      stackRadius: { type: 'number', required: false, description: 'Corner radius from 0 to 96' },
+    }, events: [], styles: ['backgroundColor'],
+  },
+  stack_layer: {
+    type: 'stack_layer', category: 'layout', description: 'Stack layer for layered content in reading order', children: true, dataBindable: false,
+    props: {
+      anchor: { type: 'string', required: false, enum: ['fill','top-start','top-center','top-end','center-start','center','center-end','bottom-start','bottom-center','bottom-end'], description: 'Start and end mirror automatically in RTL' },
+      inset: { type: 'number', required: false, description: 'Inset from all edges, 0 to 96' },
+      decorative: { type: 'boolean', required: false, description: 'Pass through touches and hide decoration from screen readers' },
+      gradientFrom: { type: 'string', required: false, description: 'Top color, #RRGGBB or #RRGGBBAA' },
+      gradientTo: { type: 'string', required: false, description: 'Bottom color, #RRGGBB or #RRGGBBAA' },
+    }, events: [], styles: ['backgroundColor'],
+  },
+  action_bar: {
+    type: 'action_bar', category: 'layout', description: 'Pinned toolbar or bottom actions outside the scrolling body', children: true, dataBindable: false,
+    props: {
+      placement: { type: 'string', required: false, enum: ['top','bottom'], description: 'Pinned edge of the screen. Defaults to bottom.' },
+      gap: { type: 'number', required: false, description: 'Space between children' },
+      barPadding: { type: 'number', required: false, description: 'Inner spacing before safe area insets' },
+    }, events: [], styles: ['backgroundColor'],
+  },
+  form: {
+    type: 'form', category: 'layout', description: 'Validate mounted fields before running the submit action', children: true, dataBindable: false,
+    props: {
+      label: { type: 'string', required: true, description: 'Submit button label' },
+      gap: { type: 'number', required: false, description: 'Space between fields' },
+    }, events: ['onPress'], styles: [],
+  },
   column: {
     type: 'column',
     category: 'layout',
@@ -573,6 +651,47 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     styles: ['gap', 'padding', 'margin', 'marginTop', 'marginBottom', 'alignSelf'],
   },
 
+  data_region: {
+    type: 'data_region', category: 'data', description: 'Source-specific loading, empty, offline, retry and refresh states', children: true, dataBindable: true,
+    props: {
+      dataSource: { type: 'string', required: true, description: 'Name of the GET data source' },
+      loadingMessage: { type: 'string', required: false, description: 'Initial load' },
+      refreshingMessage: { type: 'string', required: false, description: 'Refreshing existing content' },
+      emptyMessage: { type: 'string', required: false, description: 'No results' },
+      errorMessage: { type: 'string', required: false, description: 'Request failed' },
+      offlineMessage: { type: 'string', required: false, description: 'Connection unavailable' },
+      retryLabel: { type: 'string', required: false, description: 'Retry action' },
+      refreshLabel: { type: 'string', required: false, description: 'Refresh action' },
+      gap: { type: 'number', required: false, description: 'Spacing between children' },
+    }, events: [], styles: [],
+  },
+  collection_view: {
+    type: 'collection_view', category: 'data', description: 'Search, filter and sort a list or grid with configurable record fields', children: false, dataBindable: true,
+    props: {
+      dataSource: { type: 'string', required: true, description: 'Source array' },
+      idField: { type: 'string', required: false, description: 'Unique record key' },
+      titleField: { type: 'string', required: false, description: 'Title' },
+      detailField: { type: 'string', required: false, description: 'Subtitle' },
+      categoryField: { type: 'string', required: false, description: 'Filter group' },
+      priceField: { type: 'string', required: false, description: 'Trailing value' },
+      placeholder: { type: 'string', required: false, description: 'Search hint' },
+      emptyMessage: { type: 'string', required: false, description: 'No matching rows' },
+      displayMode: { type: 'string', required: false, enum: ['list','grid','adaptive','history','inbox'], description: 'Inbox groups notifications by read status. History preserves event order in a read-only list. Adaptive opens details before running an action' },
+      splitView: { type: 'boolean', required: false, defaultValue: true, description: 'Adaptive only. Show both panes from 600 units wide (default on)' },
+      detailActionLabel: { type: 'string', required: false, description: 'Adaptive detail button for onPress' },
+    }, events: ['onPress'], styles: [],
+  },
+  comparison_list: {
+    type: 'comparison_list', category: 'data', description: 'Search, filter and compare by stable row ID',
+    props: {
+      dataSource: { type: 'string', required: true, description: 'Data source name' },
+      placeholder: { type: 'string', required: false, description: 'Search hint' },
+      label: { type: 'string', required: false, description: 'Comparison action' },
+      emptyMessage: { type: 'string', required: false, description: 'No matching rows' },
+    },
+    children: false, events: [], dataBindable: true, styles: [],
+  },
+
   conditional: {
     type: 'conditional',
     category: 'data',
@@ -629,6 +748,12 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     category: 'input',
     description: 'Dropdown select input with options list',
     props: {
+      multiple: { type: 'boolean', required: false, description: 'Search and choose multiple options' },
+      selectionLimit: { type: 'number', required: false, description: 'Maximum choices in multiple mode' },
+      optionsSource: { type: 'string', required: false, description: 'Optional data source of label/value pairs for multiple mode' },
+      id: { type: 'string', required: false, description: 'Stable validation field ID' },
+      bind: { type: 'string', required: false, description: 'State key or $state.key' },
+      label: { type: 'string', required: false, description: 'Field label' },
       options: {
         type: 'array',
         required: true,
@@ -656,11 +781,88 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     ],
   },
 
+  slider: {
+    type:'slider', category:'input', description:'Slider', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique field ID'},
+      label:{type:'string',required:true,description:'Accessible field label'},
+      bind:{type:'string',required:false,description:'State key, defaults to ID'},
+      minValue:{type:'number',required:false,description:'Lower limit, defaults to 0'},
+      maxValue:{type:'number',required:false,description:'Upper limit, defaults to 100'},
+      increment:{type:'number',required:false,description:'Positive step dividing the span, defaults to 1'},
+      startValue:{type:'number',required:false,description:'Starting value, defaults to the minimum'},
+      unit:{type:'string',required:false,description:'Displayed unit such as EGP or %'},
+      disabled:{type:'expression',required:false,description:'Disable dragging and entry'},
+    }, events:['onChange','onCommit'], styles:[],
+  },
+  range_selector: {
+    type:'range_selector', category:'input', description:'Range selector', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique field ID'},
+      label:{type:'string',required:true,description:'Accessible field label'},
+      bind:{type:'string',required:false,description:'State key, defaults to ID'},
+      minValue:{type:'number',required:false,description:'Lower limit, defaults to 0'},
+      maxValue:{type:'number',required:false,description:'Upper limit, defaults to 100'},
+      increment:{type:'number',required:false,description:'Positive step dividing the span, defaults to 1'},
+      startValue:{type:'number',required:false,description:'Starting value, defaults to the minimum'},
+      endValue:{type:'number',required:false,description:'Starting upper value, defaults to the maximum'},
+      unit:{type:'string',required:false,description:'Displayed unit such as EGP or %'},
+      disabled:{type:'expression',required:false,description:'Disable dragging and entry'},
+    }, events:['onChange','onCommit'], styles:[],
+  },
+  quantity_selector: {
+    type:'quantity_selector', category:'input', description:'Quantity selector', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique field ID'},
+      label:{type:'string',required:true,description:'Accessible quantity label'},
+      bind:{type:'string',required:false,description:'State key for the whole number, defaults to ID'},
+      minValue:{type:'number',required:false,description:'Starting quantity and minimum, defaults to 0'},
+      maxValue:{type:'number',required:false,description:'Inclusive maximum quantity'},
+      increment:{type:'number',required:false,description:'Positive whole units per step, defaults to 1'},
+      stockBinding:{type:'expression',required:false,description:'Live stock limit, e.g. $state.stock or $data.product.available'},
+      disabled:{type:'expression',required:false,description:'Disable direct entry and buttons'},
+    }, events:['onChange'], styles:[],
+  },
+  segmented_control: {
+    type: 'segmented_control', category: 'input', description: 'Segmented control', children: false, dataBindable: true,
+    props: {
+      id: { type: 'string', required: true, description: 'Unique field ID' },
+      label: { type: 'string', required: true, description: 'Accessible field label' },
+      bind: { type: 'string', required: false, description: 'State binding' },
+      disabled: { type: 'expression', required: false, description: 'Disable interaction' },
+      initialValue: { type:'string', required:false, description:'Enabled option value used only when no saved state exists' },
+      options: { type: 'array', required: true, description: 'Choices with label, value and optional disabled flag' },
+    }, events: ['onChange'], styles: [],
+  },
+  radio_group: {
+    type: 'radio_group', category: 'input', description: 'Radio group', children: false, dataBindable: true,
+    props: {
+      id: { type: 'string', required: true, description: 'Unique field ID' },
+      label: { type: 'string', required: true, description: 'Accessible field label' },
+      bind: { type: 'string', required: false, description: 'State binding' },
+      disabled: { type: 'expression', required: false, description: 'Disable interaction' },
+      rating: {type:'boolean',required:false,description:'Display an ordered scale of whole-number radio choices'},
+      showStars: {type:'boolean',required:false,description:'Show cumulative stars with the scores'},
+      allowClear: {type:'boolean',required:false,description:'Let the user clear a rating without choosing zero'},
+      options: { type: 'array', required: true, description: 'Choices with label, value and optional disabled flag' },
+    }, events: ['onChange'], styles: [],
+  },
+  switch: {
+    type: 'switch', category: 'input', description: 'Switch', children: false, dataBindable: true,
+    props: {
+      id: { type: 'string', required: true, description: 'Unique field ID' },
+      label: { type: 'string', required: true, description: 'Accessible field label' },
+      bind: { type: 'string', required: false, description: 'State binding' },
+      disabled: { type: 'expression', required: false, description: 'Disable interaction' },
+    }, events: ['onChange'], styles: [],
+  },
   checkbox: {
     type: 'checkbox',
     category: 'input',
     description: 'Toggle checkbox with label',
     props: {
+      id: { type: 'string', required: false, description: 'Stable validation field ID' },
+      bind: { type: 'string', required: false, description: 'State key or $state.key' },
       label: {
         type: 'string',
         required: false,
@@ -760,31 +962,95 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     ],
   },
 
-  file_upload: {
-    type: 'file_upload',
-    category: 'input',
-    description: 'Declarative file selection button that fires file_select intent',
-    props: {
-      label: {
-        type: 'string',
-        required: false,
-        description: 'Button label text (defaults to i18n fileUpload.label)',
-      },
-      accept: {
-        type: 'array',
-        required: false,
-        description: 'MIME type filter array (e.g. ["image/*", "application/pdf"])',
-      },
-      maxSize: {
-        type: 'number',
-        required: false,
-        description: 'Maximum file size in bytes',
-      },
+  messages: {
+    type:'messages',category:'display',description:'Host conversation with delivery status and retry', children:false, dataBindable:false,
+    props:{
+      label:{type:'string',required:false,description:'Conversation heading'},
+      threadId:{type:'string',required:true,description:'Static thread alias authorized by the host'},
+      allowAttachments:{type:'boolean',required:false,description:'Enable file attachments through the host upload service'},
     },
-    children: false,
-    events: ['onPress'],
-    dataBindable: false,
-    styles: ['margin', 'marginTop', 'marginBottom', 'padding', 'opacity', 'width', 'alignSelf'],
+    events:[],styles:['margin','marginTop','marginBottom','padding','width','alignSelf'],
+  },
+  payment_result: {
+    type:'payment_result',category:'display',description:'Show payment status verified by the checkout host', children:false, dataBindable:false,
+    props:{label:{type:'string',required:false,description:'Payment status heading'}},
+    events:[],styles:['margin','marginTop','marginBottom','padding','width','alignSelf'],
+  },
+  document_viewer: {
+    type:'document_viewer',category:'display',description:'Read an approved PDF or text document in app', children:false, dataBindable:true,
+    props:{
+      label:{type:'string',required:true,description:'Accessible document title'},
+      dataSource:{type:'string',required:true,description:'No-cache GET returning reference, contentType and expiresAt in Unix milliseconds'},
+      allowShare:{type:'boolean',required:false,description:'Offer Share only with host authorization'},
+      allowDownload:{type:'boolean',required:false,description:'Offer Download only with host authorization'},
+    },
+    events:['onDismiss','onError'],styles:['margin','marginTop','marginBottom','padding','width','alignSelf'],
+  },
+  media_player: {
+    type:'media_player',category:'display',description:'Host-managed video or audio with accessible alternatives', children:false, dataBindable:false,
+    props:{
+      mediaKind:{type:'string',required:true,enum:['video','audio'],description:'Video or audio playback'},
+      label:{type:'string',required:true,description:'Accessible media title'},
+      source:{type:'string',required:true,description:'Approved HTTPS media URL'},
+      poster:{type:'string',required:false,description:'HTTPS poster image'},
+      captions:{type:'string',required:false,description:'HTTPS WebVTT track for video'},
+      captionLanguage:{type:'string',required:false,description:'Two-letter caption language such as en or ar'},
+      transcript:{type:'string',required:false,description:'Required for audio and video without captions'},
+    },
+    events:['onComplete','onError'],styles:['margin','marginTop','marginBottom','padding','width','alignSelf'],
+  },
+  code_display: {
+    type:'code_display', category:'display', description:'Display an expiring QR or Code 128 pass', children:false, dataBindable:true,
+    props:{
+      label:{type:'string',required:false,description:'Accessible pass name'},
+      codeFormat:{type:'string',required:true,enum:['qr','code-128'],description:'QR (128 printable ASCII characters) or Code 128 (16)'},
+      dataSource:{type:'string',required:true,description:'GET source name with no-cache policy'},
+      valueField:{type:'string',required:true,description:'Response field containing the code string'},
+      expiryField:{type:'string',required:true,description:'Response field containing Unix expiry in milliseconds'},
+      fallbackField:{type:'string',required:false,description:'Optional separate approved, readable ID'},
+      refreshLabel:{type:'string',required:false,description:'Button label for requesting a fresh code'},
+    },
+    events:[],styles:['margin','marginTop','marginBottom','padding','alignSelf'],
+  },
+  location_picker: {
+    type:'location_picker', category:'input', description:'Search branch addresses and optionally choose a point', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique field ID'},
+      bind:{type:'string',required:false,description:'State key for a place ID or coordinates'},
+      label:{type:'string',required:false,description:'Field label'},
+      places:{type:'array',required:true,description:'1–50 branches with unique id, name, address, numeric latitude and longitude'},
+      allowCoordinates:{type:'boolean',required:false,description:'Allow manual coordinates or a dropped pin'},
+      useCurrentLocation:{type:'boolean',required:false,description:'Offer foreground location with confirmation. Requires allowCoordinates'},
+      disabled:{type:'expression',required:false,description:'Disable location changes'},
+    },
+    events:['onChange','onError'],
+    styles:['margin','marginTop','marginBottom','padding','opacity','width','alignSelf'],
+  },
+  signature_capture: {
+    type:'signature_capture',category:'input',description:'Review consent and submit a signature attachment', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique signature field ID'},
+      bind:{type:'string',required:false,description:'State key for the completed receipt'},
+      label:{type:'string',required:false,description:'Field label'},
+      consentId:{type:'string',required:true,description:'Versioned ID for this consent text'},
+      consentText:{type:'string',required:true,description:'Exact statement reviewed before submission'},
+      disabled:{type:'expression',required:false,description:'Disable capture'},
+    },
+    events:['onChange','onError','onDismiss'],styles:['margin','marginTop','marginBottom','padding','width','alignSelf'],
+  },
+  file_upload: {
+    type:'file_upload', category:'input',
+    description:'Select and upload one attachment through a trusted host', children:false, dataBindable:true,
+    props:{
+      id:{type:'string',required:true,description:'Unique field ID'},
+      bind:{type:'string',required:false,description:'State key for the opaque attachment ID'},
+      label:{type:'string',required:false,description:'Upload button label'},
+      accept:{type:'array',required:false,description:'Allowed MIME types from application/pdf, image/jpeg, image/png'},
+      maxSize:{type:'number',required:false,description:'Maximum bytes per file (default 5242880)'},
+      disabled:{type:'expression',required:false,description:'Disable file selection'},
+    },
+    events:['onChange','onError'],
+    styles:['margin','marginTop','marginBottom','padding','opacity','width','alignSelf'],
   },
 
   chart: {
@@ -931,11 +1197,13 @@ export const COMPONENT_SPECS: Record<string, ComponentSpec> = {
   bottom_sheet: {
     type: 'bottom_sheet',
     category: 'layout',
-    description: 'Overlay sheet that slides up from the bottom, controlled by isOpen expression',
+    description: 'Expression-controlled sheet, anchored action menu or modal dialog',
     props: {
+      presentation: { type: 'string', required: false, enum: ['sheet','menu','dialog'], description: 'Sheet uses isOpen. Menu and dialog have their own trigger and close after a choice.' },
+      triggerLabel: { type: 'string', required: false, description: 'Menu or dialog opener. Defaults to the title.' },
       isOpen: {
         type: 'expression',
-        required: true,
+        required: false,
         description: 'Expression controlling sheet visibility (e.g., $state.showSheet)',
       },
       title: {

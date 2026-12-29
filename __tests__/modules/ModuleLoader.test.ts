@@ -57,6 +57,33 @@ describe('ModuleLoader', () => {
     cache.clear();
   });
 
+  it('requests the subscriber catalog without falling back to public listings', async () => {
+    const scoped = new ModuleLoader('https://api.example.com', cache, undefined, undefined, undefined, undefined, 'fixture');
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [] });
+    expect(await scoped.loadModuleList()).toEqual([]);
+    expect(mockFetch).toHaveBeenCalledWith('https://api.example.com/api/sdk/modules',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer fixture' }) }));
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues after a page of drafts', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ status: 'draft' }], total: 2 }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ status: 'published', moduleId: 'demo.app' }], total: 2 }) });
+    expect((await loader.loadModuleList()).map(item => item.id)).toEqual(['demo.app']);
+    expect(mockFetch.mock.calls[1][0]).toContain('?page=2');
+  });
+
+  it('pins requests and cache entries to the selected release', async () => {
+    for (const version of ['1.0.0', '2.0.0+build']) {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ title: version }) });
+      expect((await loader.loadScreen('demo.test', 'home', version)).title).toBe(version);
+      expect(mockFetch.mock.calls.at(-1)[0]).toBe(
+        'https://api.example.com/api/modules/demo.test/screens/home?version=' + encodeURIComponent(version));
+    }
+    expect((await loader.loadScreen('demo.test', 'home', '1.0.0')).title).toBe('1.0.0');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('should load manifest from cache', async () => {
     const moduleId = 'com.test.budget';
     const manifest = createMockManifest(moduleId);

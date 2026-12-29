@@ -126,7 +126,16 @@ export class AnalyticsCollector {
     return { screenViews, interactions, conversions, avgTiming };
   }
 
-  async flush(): Promise<void> {
+  private flushing?: Promise<void>;
+
+  flush(): Promise<void> {
+    if (!this.flushing) {
+      this.flushing = this.sendBatch().finally(() => { this.flushing = undefined; });
+    }
+    return this.flushing;
+  }
+
+  private async sendBatch(): Promise<void> {
     if (this.events.length === 0) {
       this.log.debug('No analytics events to flush');
       return;
@@ -137,26 +146,28 @@ export class AnalyticsCollector {
       return;
     }
 
-    const batch = [...this.events];
-    this.log.info('Flushing analytics events', { eventCount: batch.length });
+    const pending = [...this.events];
+    while (pending.length) {
+      const batch = pending.splice(0, 500);
+      this.log.info('Flushing analytics events', { eventCount: batch.length });
 
-    try {
-      if (this.moduleRegistryUrl) {
-        await this.apiProxy.requestAbsolute(`${this.moduleRegistryUrl}/api/sdk/analytics`, {
-          method: 'POST',
-          body: { events: batch },
-        });
-      } else {
-        await this.apiProxy.request('/api/sdk/analytics', {
-          method: 'POST',
-          body: { events: batch },
-        });
+      try {
+        const options = { method: 'POST' as const, body: { events: batch } };
+        const response = this.moduleRegistryUrl
+          ? await this.apiProxy.requestAbsolute(`${this.moduleRegistryUrl}/api/sdk/analytics`, options)
+          : await this.apiProxy.request('/api/sdk/analytics', options);
+        const accepted = (response.data as { accepted?: number } | null)?.accepted;
+        if (!response.ok || (accepted !== undefined && accepted !== batch.length)) {
+          throw new Error('Analytics batch was not acknowledged');
+        }
+        const delivered = new Set(batch);
+        this.events = this.events.filter(event => !delivered.has(event));
+        this.log.debug('Analytics flush successful');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.log.warn('Analytics flush failed, preserving events', { error: message });
+        return;
       }
-      this.events = [];
-      this.log.debug('Analytics flush successful');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.log.warn('Analytics flush failed, preserving events', { error: message });
     }
   }
 

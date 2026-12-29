@@ -15,6 +15,7 @@ export const ColumnComponent: React.FC<SchemaComponentProps> = ({ node, children
 
   const style: Record<string, unknown> = {
     flexDirection: 'column',
+    ...(node.children?.some(child => (child.type === 'data_region' && child.children?.some(item=>item.type==='collection_view')) || child.type === 'collection_view' || child.type === 'comparison_list') ? { flex: 1 } : {}),
     ...(gap !== undefined ? { gap } : {}),
     ...(alignItems !== undefined ? { alignItems } : {}),
     ...(justifyContent !== undefined ? { justifyContent } : {}),

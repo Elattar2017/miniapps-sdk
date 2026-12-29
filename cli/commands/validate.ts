@@ -16,9 +16,10 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { COMPONENT_SPECS } from '../../../src/schema/ComponentSpecs';
-import { ExpressionEngine } from '../../../src/schema/ExpressionEngine';
-import { DEFAULT_DESIGN_TOKENS } from '../../../src/constants/defaults';
+import { screenIssues } from '../../src/schema/screen-contract';
+import { COMPONENT_SPECS } from '../../src/schema/ComponentSpecs';
+import { ExpressionEngine } from '../../src/schema/ExpressionEngine';
+import { DEFAULT_DESIGN_TOKENS } from '../../src/constants/defaults';
 
 /** Validation result for a single check */
 interface ValidationIssue {
@@ -70,7 +71,7 @@ export async function validateCommand(dir?: string): Promise<void> {
   if (!fs.existsSync(manifestPath)) {
     result.errors.push({
       level: 'error',
-      message: 'manifest.json not found. Run "sdk init <name>" to create a module.',
+      message: 'manifest.json not found. Run "miniapps-sdk init <name>" to create a module.',
     });
     reportResults(result);
     return;
@@ -152,7 +153,7 @@ export async function validateCommand(dir?: string): Promise<void> {
     const screensDir = path.join(moduleDir, 'screens');
 
     for (const screenName of screens) {
-      if (typeof screenName !== 'string') {
+      if (typeof screenName !== 'string' || !/^[a-zA-Z0-9_.-]+$/.test(screenName)) {
         result.errors.push({
           level: 'error',
           message: `Screen entry must be a string, got ${typeof screenName}.`,
@@ -175,60 +176,9 @@ export async function validateCommand(dir?: string): Promise<void> {
         const screenRaw = fs.readFileSync(screenFilePath, 'utf-8');
         const screenData = JSON.parse(screenRaw) as Record<string, unknown>;
 
-        for (const field of REQUIRED_SCREEN_FIELDS) {
-          if (
-            !(field in screenData) ||
-            screenData[field] === undefined ||
-            screenData[field] === null
-          ) {
-            result.errors.push({
-              level: 'error',
-              message: `Screen "${screenName}": missing required field "${field}".`,
-            });
-          }
-        }
-
-        // Check screen ID matches filename
-        if (typeof screenData.id === 'string' && screenData.id !== screenName) {
-          result.warnings.push({
-            level: 'warning',
-            message: `Screen "${screenName}": id field "${screenData.id}" does not match filename. Expected "${screenName}".`,
-          });
-        }
-
-        // Deep validation: check component props against COMPONENT_SPECS
-        if (screenData.body && typeof screenData.body === 'object') {
-          validateComponentProps(
-            screenData.body as Record<string, unknown>,
-            `Screen "${screenName}" > body`,
-            result,
-          );
-        }
-
-        // Expression syntax validation (Fix 8)
-        validateExpressions(screenData, `Screen "${screenName}"`, result);
-
-        // Action config validation (Fix 9)
-        const screenScreens = manifest.screens as string[];
-        validateActions(screenData, `Screen "${screenName}"`, result, screenScreens);
-
-        // Prop type/enum validation (Fix 17)
-        if (screenData.body && typeof screenData.body === 'object') {
-          validatePropTypes(
-            screenData.body as Record<string, unknown>,
-            `Screen "${screenName}" > body`,
-            result,
-          );
-        }
-
-        // $theme.* path validation (Fix 18)
-        if (screenData.body && typeof screenData.body === 'object') {
-          validateThemePaths(
-            screenData.body as Record<string, unknown>,
-            `Screen "${screenName}" > body`,
-            result,
-          );
-        }
+        const checked = validateScreen(screenData, screenName, screens as string[]);
+        result.errors.push(...checked.errors);
+        result.warnings.push(...checked.warnings);
       } catch {
         result.errors.push({
           level: 'error',
@@ -312,6 +262,71 @@ export async function validateCommand(dir?: string): Promise<void> {
   reportResults(result);
 }
 
+/** Pure screen validation shared by the filesystem CLI and local authoring tools. */
+export function validateScreen(
+  screenData: Record<string, unknown>, screenName: string, screenScreens: string[], supported?:readonly string[],
+): ValidationResult {
+  const result: ValidationResult = { valid: true, errors: [], warnings: [] };
+  for (const message of screenIssues(screenData,screenScreens,supported))
+    result.errors.push({ level: 'error', message: 'Screen "' + screenName + '" ' + message });
+
+  for (const field of REQUIRED_SCREEN_FIELDS) {
+    if (
+      !(field in screenData) ||
+      screenData[field] === undefined ||
+      screenData[field] === null
+    ) {
+      result.errors.push({
+        level: 'error',
+        message: `Screen "${screenName}": missing required field "${field}".`,
+      });
+    }
+  }
+
+  // Check screen ID matches filename
+  if (typeof screenData.id === 'string' && screenData.id !== screenName) {
+    result.warnings.push({
+      level: 'warning',
+      message: `Screen "${screenName}": id field "${screenData.id}" does not match filename. Expected "${screenName}".`,
+    });
+  }
+
+  // Deep validation: check component props against COMPONENT_SPECS
+  if (screenData.body && typeof screenData.body === 'object') {
+    validateComponentProps(
+      screenData.body as Record<string, unknown>,
+      `Screen "${screenName}" > body`,
+      result,
+    );
+  }
+
+  // Expression syntax validation (Fix 8)
+  validateExpressions(screenData, `Screen "${screenName}"`, result);
+
+  // Action config validation (Fix 9)
+  validateActions(screenData, `Screen "${screenName}"`, result, screenScreens);
+
+  // Prop type/enum validation (Fix 17)
+  if (screenData.body && typeof screenData.body === 'object') {
+    validatePropTypes(
+      screenData.body as Record<string, unknown>,
+      `Screen "${screenName}" > body`,
+      result,
+    );
+  }
+
+  // $theme.* path validation (Fix 18)
+  if (screenData.body && typeof screenData.body === 'object') {
+    validateThemePaths(
+      screenData.body as Record<string, unknown>,
+      `Screen "${screenName}" > body`,
+      result,
+    );
+  }
+  result.valid = result.errors.length === 0;
+  return result;
+}
+
 /**
  * Recursively validates a schema node and its children against COMPONENT_SPECS.
  *
@@ -336,7 +351,7 @@ function validateComponentProps(
     return;
   }
 
-  const spec = COMPONENT_SPECS[nodeType];
+  const spec = Object.prototype.hasOwnProperty.call(COMPONENT_SPECS, nodeType) ? COMPONENT_SPECS[nodeType] : undefined;
 
   if (!spec) {
     // Unknown component type - report as error
@@ -349,12 +364,16 @@ function validateComponentProps(
     const nodeProps = (node['props'] ?? {}) as Record<string, unknown>;
 
     for (const [propName, propSpec] of Object.entries(spec.props)) {
-      if (!propSpec.required) continue;
+      const needsOpen = nodeType === 'bottom_sheet' && propName === 'isOpen' &&
+        node.presentation !== 'menu' && node.presentation !== 'dialog';
+      const needsSource=nodeType==='image' && propName==='source' && node.avatar!==true;
+      if (!propSpec.required && !needsOpen && !needsSource) continue;
 
       const fromProps = nodeProps[propName];
       const fromNode = node[propName];
 
       const hasValue =
+        (nodeType === 'conditional' && propName === 'visible' && !!node.condition) ||
         (fromProps !== undefined && fromProps !== null) ||
         (fromNode !== undefined && fromNode !== null);
 
@@ -381,6 +400,10 @@ function validateComponentProps(
     }
   }
 
+  for (const slot of ['then', 'else']) {
+    if (node[slot] && typeof node[slot] === 'object')
+      validateComponentProps(node[slot] as Record<string, unknown>, nodePath + '.' + slot, result);
+  }
   // Recurse into repeater template
   if (node['template'] && typeof node['template'] === 'object') {
     validateComponentProps(
@@ -392,15 +415,15 @@ function validateComponentProps(
 }
 
 /** Valid action types for action config validation */
-const VALID_ACTION_TYPES = new Set([
-  'navigate', 'go_back', 'api_call', 'api_submit', 'update_state',
+export const VALID_ACTION_TYPES = new Set([
+  'share_link', 'call', 'open_directions', 'checkout', 'verify_identity', 'confirm', 'navigate', 'go_back', 'api_call', 'api_submit', 'update_state',
   'emit_intent', 'validate', 'analytics', 'track_screen_view',
   'track_interaction', 'show_loading', 'hide_loading', 'show_toast', 'run_action',
   'media_pick', 'capture_camera',
 ]);
 
 /** Valid device capabilities for manifest permissions.deviceCapabilities */
-const VALID_DEVICE_CAPABILITIES = new Set(['camera', 'photo_library']);
+export const VALID_DEVICE_CAPABILITIES = new Set(['camera', 'photo_library']);
 
 /**
  * Validate ${...} expressions in a screen schema for syntax correctness.
@@ -520,7 +543,7 @@ function validatePropTypes(
   const nodeType = node['type'];
   if (!nodeType || typeof nodeType !== 'string') return;
 
-  const spec = COMPONENT_SPECS[nodeType];
+  const spec = Object.prototype.hasOwnProperty.call(COMPONENT_SPECS, nodeType) ? COMPONENT_SPECS[nodeType] : undefined;
   if (!spec) return;
 
   const nodeProps = (node['props'] ?? {}) as Record<string, unknown>;
@@ -571,8 +594,10 @@ function validatePropTypes(
       }
     }
   }
-  if (node['template'] && typeof node['template'] === 'object') {
-    validatePropTypes(node['template'] as Record<string, unknown>, `${nodePath} > ${nodeType}.template`, result);
+  for (const slot of ['template', 'then', 'else']) {
+    if (node[slot] && typeof node[slot] === 'object') {
+      validatePropTypes(node[slot] as Record<string, unknown>, `${nodePath} > ${nodeType}.${slot}`, result);
+    }
   }
 }
 

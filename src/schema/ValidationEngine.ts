@@ -91,10 +91,10 @@ export class ValidationEngine {
   // -----------------------------------------------------------------------
 
   private validateRequired(value: unknown, rule: ValidationRule): string | null {
-    const isEmpty =
+    const isEmpty = (Array.isArray(value) && value.length === 0) ||
       value === undefined ||
       value === null ||
-      value === '' ||
+      value === false || value === '' ||
       (typeof value === 'string' && value.trim().length === 0);
 
     if (isEmpty) {
