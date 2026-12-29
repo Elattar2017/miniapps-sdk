@@ -5,6 +5,8 @@
 
 import React, { useCallback } from 'react';
 import { SDKTouchableOpacity, SDKText, SDKActivityIndicator } from '../../adapters';
+import { focusControl } from './ActionPanel';
+import { iconRegistry } from '../icons';
 import type { SchemaComponentProps } from '../../types';
 
 /** Base layout shared by all variants (colors resolved at render time from designTokens) */
@@ -135,12 +137,19 @@ export const ButtonComponent: React.FC<SchemaComponentProps> = ({ node, context 
   const isDisabled = Boolean(node.disabled) && node.disabled !== 'false';
   const isLoading = Boolean(node.loading) && node.loading !== 'false';
 
+  const target = React.useRef<React.ElementRef<typeof SDKTouchableOpacity>>(null);
   const handlePress = useCallback(() => {
     if (isDisabled || isLoading) return;
     if (node.onPress) {
+      if (node.onPress.action === 'confirm') context.rememberConfirmationFocus?.(()=>focusControl(target.current));
       context.onAction(node.onPress);
     }
   }, [node.onPress, context, isDisabled, isLoading]);
+
+  // A translated label can resolve to an empty string even after schema validation.
+  if ((node.iconOnly || node.icon || node.floating) && (typeof label !== 'string' || !label.trim())) return null;
+  const size = node.floating ? 56 : 48;
+  const iconOnly = !!node.iconOnly && !!node.icon;
 
   // Resolve variant colors from designTokens, then merge with schema-defined overrides
   const fullWidth = node.fullWidth ?? (node.props?.fullWidth as boolean | undefined);
@@ -149,10 +158,19 @@ export const ButtonComponent: React.FC<SchemaComponentProps> = ({ node, context 
     ...variantStyle.container,
     alignSelf: fullWidth ? 'stretch' as const : 'flex-start' as const,
     ...(node.style ?? {}),
+    ...(node.icon || node.floating ? {
+      minHeight:size, minWidth:size, maxWidth:'100%', gap:8,
+      direction:'ltr', flexDirection:node.iconPosition==='right'?'row-reverse':'row',
+      ...(node.floating ? {borderRadius:28,elevation:4,shadowColor:'#000',shadowOpacity:0.16,
+        shadowRadius:6,shadowOffset:{width:0,height:3}} : {}),
+      ...(iconOnly ? {paddingHorizontal:0,paddingVertical:0,width:size} : {}),
+      alignSelf:node.floating?'flex-end':iconOnly?'flex-start':fullWidth?'stretch':'flex-start',
+    } as const : {}),
     opacity: isDisabled ? 0.5 : 1,
   };
   const textStyle = {
     ...variantStyle.text,
+    ...(node.icon || node.floating ? {flexShrink:1,writingDirection:context.isRTL?'rtl':'ltr'} : {}),
     // Allow color override from node style
     ...(node.style?.color ? { color: node.style.color } : {}),
   };
@@ -165,12 +183,16 @@ export const ButtonComponent: React.FC<SchemaComponentProps> = ({ node, context 
         key: 'loading',
         size: 'small',
         color: textStyle.color as string,
-        style: { marginRight: 8 },
+        style: { marginRight: node.icon || node.floating ? 0 : 8 },
       }),
     );
   }
 
-  children.push(
+  const glyph = node.icon && !isLoading ? iconRegistry.resolve(node.icon, 24, String(textStyle.color)) : null;
+  if (glyph) children.push(React.cloneElement(glyph,{key:'icon'}));
+
+  // Unknown provider icons fall back to the named action instead of a blank target.
+  if (!iconOnly || (!glyph && !isLoading)) children.push(
     React.createElement(
       SDKText,
       {
@@ -185,13 +207,15 @@ export const ButtonComponent: React.FC<SchemaComponentProps> = ({ node, context 
   return React.createElement(
     SDKTouchableOpacity,
     {
+      ref: target,
       onPress: handlePress,
       disabled: isDisabled || isLoading,
       activeOpacity: 0.7,
-      style: containerStyle,
+      style: iconOnly && !glyph && !isLoading
+        ? {...containerStyle,width:undefined,paddingHorizontal:16} : containerStyle,
       accessibilityRole: 'button' as const,
       accessibilityLabel: label,
-      accessibilityState: { disabled: isDisabled || isLoading },
+      accessibilityState: { disabled: isDisabled || isLoading, busy:isLoading },
     },
     ...children,
   );

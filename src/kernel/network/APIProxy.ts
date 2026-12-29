@@ -6,7 +6,7 @@
  * It provides:
  *  - Automatic auth header injection (Bearer token)
  *  - Configurable timeouts (with AbortController)
- *  - Exponential backoff retries on 5xx / network errors
+ *  - Bounded read retries on 5xx / network errors
  *  - DataBus event publication for request/response lifecycle
  *  - Latency measurement for every request
  *  - Certificate pinning via NativeNetworkModule (TrustKit/OkHttp)
@@ -15,6 +15,7 @@
  * via the schema-driven architecture.
  */
 
+import { sameApiOrigin } from './origin';
 import { logger } from '../../utils/logger';
 import { DEFAULT_TIMEOUTS } from '../../constants/defaults';
 import type { APIRequestOptions, APIResponse, APIProxyConfig, CertificatePinConfig } from '../../types';
@@ -37,6 +38,7 @@ interface NativeNetworkResponse {
 export class APIProxy {
   private readonly log = logger.child({ component: 'APIProxy' });
   private readonly baseUrl: string;
+  private readonly trustedFactories: Set<string>;
   private authToken: string;
   private readonly dataBus: DataBus | undefined;
   private readonly telemetry: TelemetryCollector | undefined;
@@ -50,6 +52,7 @@ export class APIProxy {
 
   constructor(config: APIProxyConfig) {
     this.baseUrl = config.baseUrl;
+    this.trustedFactories = new Set(config.trustedTokenFactoryUrls?.filter(url => url.startsWith('https://')));
     this.authToken = config.authToken;
     this.dataBus = config.dataBus;
     this.telemetry = config.telemetry;
@@ -108,9 +111,14 @@ export class APIProxy {
    * Core request execution logic shared by request() and requestAbsolute().
    */
   private async _executeRequest(url: string, options: APIRequestOptions): Promise<APIResponse> {
-    const method = options.method ?? 'GET';
-    const timeout = options.timeout ?? this.defaultTimeout;
-    const maxRetries = options.retries ?? 2;
+    const method = (options.method ?? 'GET').toUpperCase();
+    const requestedTimeout = options.timeout ?? this.defaultTimeout;
+    const timeout = Number.isSafeInteger(requestedTimeout) && requestedTimeout > 0 && requestedTimeout <= 2_147_483_647
+      ? requestedTimeout : DEFAULT_TIMEOUTS.API_REQUEST;
+    // A lost response cannot tell us whether a payment, booking or upgrade committed.
+    const retries = options.retries ?? 2;
+    const maxRetries = (method === 'GET' || method === 'HEAD') && Number.isSafeInteger(retries)
+      ? Math.min(2, Math.max(0, retries)) : 0;
 
     const headers: Record<string, string> = {
       'Accept': 'application/json',
@@ -119,10 +127,11 @@ export class APIProxy {
     };
 
     if (!options.skipAuth) {
-      const moduleToken = this.findModuleTokenForUrl(url);
+      const factory = this.trustedFactories.has(url);
+      const moduleToken = factory ? undefined : this.findModuleTokenForUrl(url, options.moduleId);
       if (moduleToken) {
         headers['Authorization'] = `Bearer ${moduleToken}`;
-      } else {
+      } else if (factory || sameApiOrigin(this.baseUrl, url)) {
         headers['Authorization'] = `Bearer ${this.authToken}`;
       }
     }
@@ -137,76 +146,46 @@ export class APIProxy {
     const useNativePinning = this.shouldUseNativePinning(url);
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(Object.assign(new Error('Request timed out'), { name: 'AbortError' }));
+          controller.abort();
+        }, timeout);
+      });
+
       try {
-        let response: Response;
-
-        if (useNativePinning) {
-          // Route through NativeNetworkModule for TrustKit/OkHttp cert pinning
-          response = await this.fetchViaNativeModule(url, method, headers, options.body, timeout);
-        } else {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-          const fetchOptions: RequestInit = {
-            method,
-            headers,
-            signal: controller.signal,
-          };
-
-          if (options.body && method !== 'GET') {
-            fetchOptions.body = typeof options.body === 'string'
-              ? options.body
-              : JSON.stringify(options.body);
-          }
-
-          response = await fetch(url, fetchOptions);
-          clearTimeout(timeoutId);
-        }
-
-        const latencyMs = Date.now() - startTime;
-
-        // Don't retry on 4xx errors — they are client errors
-        if (response.status >= 400 && response.status < 500) {
-          const data = await this.safeParseJson(response);
-          const apiResponse: APIResponse = {
-            ok: false,
+        // Bound the whole attempt, including body decoding and the native bridge.
+        const request = useNativePinning
+          ? this.fetchViaNativeModule(url, method, headers, options.body, timeout)
+          : fetch(url, {
+              method, headers, signal: controller.signal,
+              ...(options.body != null && method !== 'GET' && method !== 'HEAD'
+                ? { body: typeof options.body === 'string' ? options.body : JSON.stringify(options.body) }
+                : {}),
+            });
+        const response = await Promise.race([request, deadline]);
+        const data = await Promise.race([this.safeParseJson(response), deadline]);
+        if (response.status < 500 || attempt === maxRetries) {
+          const latencyMs = Date.now() - startTime;
+          this.dataBus?.publish('sdk:api:response', { url, method, status: response.status, latencyMs });
+          this.trackTelemetry(url, method, response.status, latencyMs);
+          return {
+            ok: response.ok,
             status: response.status,
             data,
             headers: this.extractHeaders(response),
             latencyMs,
           };
-          this.dataBus?.publish('sdk:api:response', { url, method, status: response.status, latencyMs });
-          this.trackTelemetry(url, method, response.status, latencyMs);
-          return apiResponse;
         }
-
-        // Retry on 5xx errors (if not last attempt)
-        if (response.status >= 500 && attempt < maxRetries) {
-          lastError = new Error(`Server error: ${response.status}`);
-          await this.backoff(attempt);
-          continue;
-        }
-
-        const data = await this.safeParseJson(response);
-        const apiResponse: APIResponse = {
-          ok: response.ok,
-          status: response.status,
-          data,
-          headers: this.extractHeaders(response),
-          latencyMs,
-        };
-        this.dataBus?.publish('sdk:api:response', { url, method, status: response.status, latencyMs });
-        this.trackTelemetry(url, method, response.status, latencyMs);
-        return apiResponse;
-
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
-
-        if (attempt < maxRetries && !lastError.message.includes('abort')) {
-          await this.backoff(attempt);
-          continue;
-        }
+        if (lastError.name === 'AbortError' || controller.signal.aborted || attempt === maxRetries) break;
+      } finally {
+        clearTimeout(timer!);
       }
+      await this.backoff(attempt);
     }
 
     const latencyMs = Date.now() - startTime;
@@ -385,7 +364,7 @@ export class APIProxy {
       timeout,
     };
 
-    if (body && method !== 'GET') {
+    if (body != null && method !== 'GET' && method !== 'HEAD') {
       nativeOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
     }
 
@@ -431,17 +410,18 @@ export class APIProxy {
    *   - "127.0.0.1:3003"             → host:port match
    *   - "127.0.0.1:3003/api/module1" → host:port + path prefix match
    */
-  private findModuleTokenForUrl(url: string): string | undefined {
+  private findModuleTokenForUrl(url: string, moduleId?: string): string | undefined {
     try {
       const urlObj = new URL(url);
-      for (const [, entry] of this.moduleTokens) {
+      for (const [id, entry] of this.moduleTokens) {
+        if (moduleId !== undefined && id !== moduleId) continue;
         for (const domain of entry.domains) {
           if (domain.includes('/')) {
             // Path prefix match: "host:port/path" or "hostname/path"
             const slashIdx = domain.indexOf('/');
             const hostPart = domain.slice(0, slashIdx);
             const pathPrefix = domain.slice(slashIdx);
-            if (urlObj.host === hostPart && urlObj.pathname.startsWith(pathPrefix)) {
+            if (urlObj.host === hostPart && (urlObj.pathname === pathPrefix || urlObj.pathname.startsWith(pathPrefix.replace(/\/$/, '') + '/'))) {
               return entry.token;
             }
           } else if (domain.includes(':')) {
@@ -466,7 +446,8 @@ export class APIProxy {
   private async safeParseJson(response: Response): Promise<unknown> {
     try {
       return await response.json();
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       return null;
     }
   }

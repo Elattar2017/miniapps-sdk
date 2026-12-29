@@ -423,3 +423,36 @@ describe('Kernel – doModuleSync() branches', () => {
     expect(kernel.getStatus().moduleCount).toBe(3);
   });
 });
+
+describe('subscriber startup', () => {
+  it.each([1, 10, 50])('measures boot through zone catalog for %i modules', async count => {
+    const modules = Array.from({ length: count }, (_, i) => makeModuleSummary('com.example.app' + i));
+    let lists = 0;
+    let manifests = 0;
+    setupFetch(async url => {
+      const catalog = url.endsWith('/api/sdk/modules');
+      const manifest = url.endsWith('/manifest');
+      if (catalog) lists++;
+      if (manifest) manifests++;
+      if (catalog || manifest) await new Promise(resolve => setTimeout(resolve, 5));
+      return { ok: true, status: 200, headers: new Headers(), json: async () =>
+        catalog ? modules : manifest ? makeManifest(url.split('/').slice(-2)[0]) : [] };
+    });
+    const kernel = new RuntimeKernel();
+    try {
+      const start = Date.now();
+      await kernel.boot(createValidConfig({ subscriberCatalog: true, lazyModules: true }));
+      const available = await kernel.getModuleLoader()!.loadModuleList(30_000);
+      process.stdout.write(JSON.stringify({ count, lists, manifests, ms: Date.now() - start }) + '\n');
+      expect(available).toHaveLength(count);
+      expect({ lists, manifests }).toEqual({ lists: 1, manifests: 0 });
+      const loader = kernel.getModuleLoader()!;
+      await Promise.all([loader.loadManifest(modules[0].id), loader.loadManifest(modules[0].id)]);
+      expect(manifests).toBe(1);
+      await Promise.all([loader.loadModuleList(), loader.loadModuleList()]);
+      expect(lists).toBe(2);
+    } finally {
+      await kernel.shutdown();
+    }
+  });
+});

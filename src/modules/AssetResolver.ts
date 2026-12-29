@@ -18,6 +18,18 @@ export class AssetResolver {
   private readonly log = logger.child({ component: 'AssetResolver' });
   private readonly apiBaseUrl: string;
   private readonly cache: ModuleCache;
+  // Share four download slots across all modules in this runtime.
+  private readonly downloads = Array.from({ length: 4 }, () => Promise.resolve());
+  private nextSlot = 0;
+
+  private scheduleDownload(task: () => Promise<void>): Promise<void> {
+    const slot = this.nextSlot;
+    this.nextSlot = (slot + 1) % this.downloads.length;
+    const pending = this.downloads[slot].then(task);
+    this.downloads[slot] = pending.catch(() => {});
+    return pending;
+  }
+
   /** moduleId → { logicalName → relative URL } */
   private readonly assetMaps = new Map<string, Record<string, string>>();
 
@@ -70,7 +82,7 @@ export class AssetResolver {
         this.log.warn('Asset not found in module map', { moduleId, logicalName });
         return null;
       }
-      return `${this.apiBaseUrl}${relativeUrl}`;
+      return /^https?:\/\//.test(relativeUrl) ? relativeUrl : `${this.apiBaseUrl}${relativeUrl}`;
     }
 
     // Absolute URL — passthrough
@@ -116,33 +128,31 @@ export class AssetResolver {
 
     this.log.info('Prefetching module assets', { moduleId, count: entries.length });
 
-    const results = await Promise.allSettled(
-      entries.map(async ([logicalName, relativeUrl]) => {
+    let succeeded = 0;
+    await Promise.allSettled(
+      entries.map(([logicalName, relativeUrl]) => this.scheduleDownload(async () => {
+        // Ignore work from replaced manifests. Leave external resources to the renderer.
+        if (this.assetMaps.get(moduleId) !== assetMap || !relativeUrl.startsWith('/')) return;
         const cacheKey = `asset:${moduleId}:${logicalName}`;
-
-        // Skip if already cached
-        const cached = this.cache.get(cacheKey, 'asset');
-        if (cached) return;
-
         const fullUrl = `${this.apiBaseUrl}${relativeUrl}`;
+        const cached = this.cache.get(cacheKey, 'asset') as { url?: string } | undefined;
+        if (cached?.url === fullUrl) return;
+
         try {
           const response = await fetch(fullUrl);
-          if (response.ok) {
-            // Cache the URL as resolved — the actual binary caching
-            // is handled by the platform's image caching (RN Image)
+          if (response.ok && this.assetMaps.get(moduleId) === assetMap) {
             this.cache.set(cacheKey, { url: fullUrl, prefetched: true }, 'asset');
+            succeeded++;
           }
         } catch (err) {
           this.log.debug('Asset prefetch failed', {
-            moduleId,
-            logicalName,
+            moduleId, logicalName,
             error: err instanceof Error ? err.message : String(err),
           });
         }
-      }),
+      })),
     );
 
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
     this.log.info('Asset prefetch complete', { moduleId, succeeded, total: entries.length });
   }
 }

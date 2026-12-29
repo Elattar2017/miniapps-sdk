@@ -157,6 +157,18 @@ describe('APIProxy telemetry tracking', () => {
     expect(trackedEvent.data.status).toBe(404);
   });
 
+  it('clears the abort timer even when fetch rejects', async () => {
+    jest.useFakeTimers();
+    try {
+      const proxy = new APIProxy(createConfig());
+      mockFetch.mockRejectedValueOnce(new Error('Offline'));
+      await proxy.request('/fail', { retries: 0 });
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('tracks telemetry on network failure (status 0)', async () => {
     const telemetry = createMockTelemetry();
     const proxy = new APIProxy(createConfig({ telemetry: telemetry as never }));

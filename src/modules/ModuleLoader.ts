@@ -5,7 +5,7 @@
  * Workflow:
  * 1. Check cache for manifest
  * 2. If not cached, fetch from API (apiBaseUrl/api/modules/:id/manifest)
- * 3. Verify PKI signature (Phase 1: mock pass-through)
+ * 3. Verify the manifest identity and signature
  * 4. Cache the manifest
  * 5. Fetch individual screens on demand
  *
@@ -14,6 +14,7 @@
  * tracked against the budgets defined in constants/performance-budgets.
  */
 
+import { compatibilityIssue } from '../schema/screen-contract';
 import { logger } from '../utils/logger';
 import { timer } from '../utils/timer';
 import { isValidModuleId } from '../utils/validation';
@@ -21,6 +22,7 @@ import { DEFAULT_TIMEOUTS } from '../constants/defaults';
 import { SDKError } from '../kernel/errors/SDKError';
 import { PKIVerifier } from '../kernel/identity/PKIVerifier';
 import type { PKIVerifierConfig } from '../kernel/identity/PKIVerifier';
+import { canonicalJson } from './releasePayload';
 import { ModuleCache } from './ModuleCache';
 import type { CircuitBreaker } from '../kernel/errors/CircuitBreaker';
 import type { ModuleManifest, ModuleSummary, ScreenSchema } from '../types';
@@ -32,7 +34,19 @@ const MANIFEST_CACHE_TTL_BASE = 4 * 60 * 60;
 /** Maximum jitter added to manifest cache TTL: 60 minutes in seconds */
 const MANIFEST_CACHE_TTL_JITTER_MAX = 60 * 60;
 
+// A verified release must not be mutated through a reference returned by the cache.
+function freezeRelease(value: unknown): void {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeRelease(child);
+  }
+}
+
 export class ModuleLoader {
+  // Keep the signed hashes for active screens across catalog changes within this session.
+  private readonly verified = new WeakSet<ModuleManifest>();
+  private readonly releases = new Map<string, Map<string, Readonly<Record<string, string>>>>();
+
   private readonly log = logger.child({ component: 'ModuleLoader' });
   private readonly apiBaseUrl: string;
   private readonly cache: ModuleCache;
@@ -48,7 +62,8 @@ export class ModuleLoader {
    * @param moduleTokenManager Optional ModuleTokenManager for per-module tokens
    * @param pkiConfig      Optional PKI config with CryptoAdapter + public key for real signature verification
    */
-  constructor(apiBaseUrl: string, cache: ModuleCache, circuitBreaker?: CircuitBreaker, moduleTokenManager?: ModuleTokenManager, pkiConfig?: PKIVerifierConfig, assetResolver?: AssetResolver) {
+  constructor(apiBaseUrl: string, cache: ModuleCache, circuitBreaker?: CircuitBreaker, moduleTokenManager?: ModuleTokenManager, pkiConfig?: PKIVerifierConfig, assetResolver?: AssetResolver, private readonly subscriberToken?: string,
+    private readonly screenCapabilities?: readonly string[]) {
     // Strip trailing slash for consistent URL construction
     this.apiBaseUrl = apiBaseUrl.replace(/\/+$/, '');
     this.cache = cache;
@@ -86,7 +101,25 @@ export class ModuleLoader {
    * @returns The verified ModuleManifest
    * @throws SDKError on invalid ID, network failure, or signature failure
    */
-  async loadManifest(moduleId: string): Promise<ModuleManifest> {
+  private readonly pendingManifests = new Map<string, Promise<ModuleManifest>>();
+
+  loadManifest(moduleId: string): Promise<ModuleManifest> {
+    const pending = this.pendingManifests.get(moduleId);
+    if (pending) return pending;
+    const operation = this.fetchManifest(moduleId).finally(() => this.pendingManifests.delete(moduleId));
+    this.pendingManifests.set(moduleId, operation);
+    return operation;
+  }
+
+  private async matchesScreen(screen: ScreenSchema, expected: string): Promise<boolean> {
+    try {
+      return expected === await this.pkiConfig?.cryptoAdapter?.hash(canonicalJson(screen), 'SHA-256');
+    } catch {
+      return false;
+    }
+  }
+
+  private async fetchManifest(moduleId: string): Promise<ModuleManifest> {
     if (!isValidModuleId(moduleId)) {
       throw SDKError.module(`Invalid module ID: ${moduleId}`, {
         context: { moduleId },
@@ -99,7 +132,8 @@ export class ModuleLoader {
     // 1. Check cache
     timer.start(timerLabel);
     const cached = this.cache.get(cacheKey, 'manifest') as ModuleManifest | undefined;
-    if (cached) {
+    const needsVerification = this.pkiConfig?.requireVerifiedModules || cached?.signatureVersion !== undefined;
+    if (cached && cached.id === moduleId && (!needsVerification || this.verified.has(cached))) {
       timer.endWithBudget(timerLabel, 'MODULE_LOAD_CACHED_MS');
       this.log.debug('Manifest loaded from cache', { moduleId });
       return cached;
@@ -139,12 +173,20 @@ export class ModuleLoader {
         });
       }
 
-      // 4. Verify signature (Phase 1 mock)
-      const signatureValid = await this.verifySignature(manifest);
+      // 4. Verify the requested identity and signature
+      const signatureValid = manifest.id === moduleId && await this.verifySignature(manifest);
       if (!signatureValid) {
         throw SDKError.module('Module signature verification failed', {
           context: { moduleId },
         });
+      }
+
+      if (manifest.signatureVersion === 2 && manifest.screenHashes) {
+        freezeRelease(manifest);
+        this.verified.add(manifest);
+        const versions = this.releases.get(moduleId) ?? new Map();
+        versions.set(manifest.version, manifest.screenHashes);
+        this.releases.set(moduleId, versions);
       }
 
       // 5. Cache the manifest with TTL + jitter (prevents thundering herd)
@@ -170,6 +212,9 @@ export class ModuleLoader {
       }
 
       // Register module assets for asset:// resolution and prefetch
+      if (!manifest.assets && this.assetResolver) {
+        this.assetResolver.unregisterModuleAssets(moduleId);
+      }
       if (manifest.assets && this.assetResolver) {
         this.assetResolver.registerModuleAssets(moduleId, manifest.assets);
         this.assetResolver.prefetchModuleAssets(moduleId).catch(() => {});
@@ -205,24 +250,39 @@ export class ModuleLoader {
    *
    * @param moduleId  Module identifier
    * @param screenId  Screen identifier within the module
+   * @param version   Release selected at module open. Omit only for a legacy registry.
    * @returns The ScreenSchema
    * @throws SDKError on network failure
    */
-  async loadScreen(moduleId: string, screenId: string): Promise<ScreenSchema> {
-    const cacheKey = `screen:${moduleId}:${screenId}`;
-    const timerLabel = `loadScreen:${moduleId}:${screenId}`;
+  async loadScreen(moduleId: string, screenId: string, version?: string): Promise<ScreenSchema> {
+    const versions = this.releases.get(moduleId);
+    const hashes = version && versions?.get(version);
+    const expected = hashes && Object.prototype.hasOwnProperty.call(hashes, screenId) ? hashes[screenId] : undefined;
+    if ((this.pkiConfig?.requireVerifiedModules || versions) && !expected) {
+      throw SDKError.module('Screen is outside the verified release', { context: { moduleId, version, screenId } });
+    }
+    const selector = version ? `?version=${encodeURIComponent(version)}` : '';
+    const cacheKey = `screen:${moduleId}:${screenId}${selector}`;
+    const timerLabel = `loadScreen:${moduleId}:${screenId}${selector}`;
 
     // 1. Check cache
     timer.start(timerLabel);
     const cached = this.cache.get(cacheKey, 'schema') as ScreenSchema | undefined;
+    if (cached && expected && !(await this.matchesScreen(cached, expected))) {
+      this.cache.delete(cacheKey);
+      timer.end(timerLabel);
+      throw SDKError.module('Cached screen integrity check failed', { context: { moduleId, version, screenId } });
+    }
     if (cached) {
       timer.endWithBudget(timerLabel, 'MODULE_LOAD_CACHED_MS');
+      const issue = compatibilityIssue(cached, this.screenCapabilities);
+      if (issue) throw SDKError.module(issue, { context: { moduleId, screenId } });
       this.log.debug('Screen loaded from cache', { moduleId, screenId });
       return cached;
     }
 
     // 2. Fetch from API
-    const url = `${this.apiBaseUrl}/api/modules/${moduleId}/screens/${screenId}`;
+    const url = `${this.apiBaseUrl}/api/modules/${moduleId}/screens/${encodeURIComponent(screenId)}${selector}`;
     this.log.info('Fetching screen from network', { moduleId, screenId });
 
     try {
@@ -239,6 +299,11 @@ export class ModuleLoader {
         return response.json() as Promise<ScreenSchema>;
       });
 
+      if (expected && !(await this.matchesScreen(screen, expected))) {
+        throw SDKError.module('Screen integrity check failed', { context: { moduleId, version, screenId } });
+      }
+      const issue = compatibilityIssue(screen, this.screenCapabilities);
+      if (issue) throw SDKError.module(issue, { context: { moduleId, screenId } });
       // 3. Cache the screen schema
       this.cache.set(cacheKey, screen, 'schema');
 
@@ -272,25 +337,46 @@ export class ModuleLoader {
    * @returns Array of ModuleSummary items for display in ActionZone
    * @throws SDKError on network failure
    */
-  async loadModuleList(): Promise<ModuleSummary[]> {
-    const url = `${this.apiBaseUrl}/api/modules`;
+  private catalog?: { rows: ModuleSummary[]; fetchedAt: number };
+  private pendingCatalog?: Promise<ModuleSummary[]>;
+
+  // Explicit list requests refresh by default. Newly mounted zones can reuse
+  // a recent boot result from this loader's own authenticated session.
+  loadModuleList(maxAgeMs = 0): Promise<ModuleSummary[]> {
+    if (this.pendingCatalog) return this.pendingCatalog;
+    if (maxAgeMs > 0 && this.catalog && Date.now() - this.catalog.fetchedAt < maxAgeMs) {
+      return Promise.resolve(this.catalog.rows);
+    }
+    this.catalog = undefined;
+    this.pendingCatalog = this.fetchModuleList().then(rows => {
+      this.catalog = { rows, fetchedAt: Date.now() };
+      return rows;
+    }).finally(() => { this.pendingCatalog = undefined; });
+    return this.pendingCatalog;
+  }
+
+  private async fetchModuleList(): Promise<ModuleSummary[]> {
+    const subscriber = this.subscriberToken !== undefined;
+    const url = this.apiBaseUrl + (subscriber ? '/api/sdk/modules' : '/api/modules');
     this.log.info('Fetching module list');
 
     try {
       const modules = await this.executeWithCircuitBreaker<ModuleSummary[]>(async () => {
-        const response = await this.fetchWithTimeout(url, DEFAULT_TIMEOUTS.MODULE_FETCH);
-
-        if (!response.ok) {
-          throw SDKError.module(
-            `Failed to fetch module list: HTTP ${response.status}`,
-            { context: { status: response.status, url } },
-          );
+        const items: Record<string, unknown>[] = [];
+        for (let page = 1; ; page++) {
+          const pageUrl = page === 1 ? url : `${url}?page=${page}`;
+          const response = await this.fetchWithTimeout(pageUrl, DEFAULT_TIMEOUTS.MODULE_FETCH, this.subscriberToken);
+          if (!response.ok) {
+            throw SDKError.module(`Failed to fetch module list: HTTP ${response.status}`, {
+              context: { status: response.status, url },
+            });
+          }
+          const json = await response.json();
+          const rows = Array.isArray(json) ? json : json?.data;
+          if (!Array.isArray(rows)) throw SDKError.module('Invalid module list');
+          items.push(...rows);
+          if (!rows.length || !Number.isSafeInteger(json.total) || items.length >= json.total) break;
         }
-
-        const json = await response.json();
-
-        // Support both flat array (module-server) and { data: [...] } (sdk-backend)
-        const items: Record<string, unknown>[] = Array.isArray(json) ? json : (json.data ?? []);
 
         // Filter to published modules only (sdk-backend returns drafts too)
         const published = items.filter((m) => !m.status || m.status === 'published');
@@ -351,6 +437,7 @@ export class ModuleLoader {
     if (manifest?.screens) {
       for (const screenId of manifest.screens) {
         this.cache.delete(`screen:${moduleId}:${screenId}`);
+        this.cache.delete(`screen:${moduleId}:${screenId}?version=${encodeURIComponent(manifest.version)}`);
       }
     }
     this.log.info('Module evicted from cache', { moduleId, screensEvicted: manifest?.screens?.length ?? 0 });
@@ -389,7 +476,7 @@ export class ModuleLoader {
    * @returns The Response object
    * @throws SDKError if the request times out
    */
-  private async fetchWithTimeout(url: string, timeout: number): Promise<Response> {
+  private async fetchWithTimeout(url: string, timeout: number, token?: string): Promise<Response> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
@@ -398,6 +485,7 @@ export class ModuleLoader {
         signal: controller.signal,
         headers: {
           'Accept': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
       return response;

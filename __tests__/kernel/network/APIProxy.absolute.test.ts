@@ -67,11 +67,23 @@ describe('APIProxy.requestAbsolute', () => {
     expect(fetchCall[1].headers['Authorization']).toBeUndefined();
   });
 
-  it('without skipAuth: Authorization header present', async () => {
+  it('does not attach the subscriber token to external requests', async () => {
     const proxy = createProxy();
     await proxy.requestAbsolute('https://ext.com/api', {});
     const fetchCall = (globalThis.fetch as jest.Mock).mock.calls[0];
-    expect(fetchCall[1].headers['Authorization']).toBe('Bearer default-token');
+    expect(fetchCall[1].headers['Authorization']).toBeUndefined();
+  });
+
+  it('limits token exchange to the exact URL and module access to the caller', async () => {
+    const proxy = new APIProxy({ baseUrl: 'https://api.example.com', authToken: 'subscriber',
+      trustedTokenFactoryUrls: ['https://factory.example.com/exchange'] });
+    proxy.setModuleToken('first', 'module', ['service.example.com']);
+    await proxy.requestAbsolute('https://factory.example.com/exchange');
+    await proxy.requestAbsolute('https://factory.example.com/other');
+    await proxy.requestAbsolute('https://service.example.com/api', { moduleId: 'second' });
+    await proxy.requestAbsolute('https://service.example.com/api', { moduleId: 'first' });
+    expect((globalThis.fetch as jest.Mock).mock.calls.map(call => call[1].headers.Authorization))
+      .toEqual(['Bearer subscriber', undefined, undefined, 'Bearer module']);
   });
 
   it('returns APIResponse shape', async () => {

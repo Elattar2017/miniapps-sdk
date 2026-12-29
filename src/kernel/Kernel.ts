@@ -19,6 +19,9 @@
  *  - Zone render delegates to React component layer (ZoneRenderer)
  */
 
+import {supportsMessaging} from '../schema/messages';
+import {supportsCheckout} from '../schema/checkout';
+import {hostedCapabilities} from '../schema/screen-contract';
 import type { KernelState, KernelConfig, KernelStatus, SDKEventMap } from '../types';
 import { isValidTransition } from '../constants/kernel-states';
 import { PERFORMANCE_BUDGETS } from '../constants/performance-budgets';
@@ -36,6 +39,7 @@ import { SDKError } from './errors/SDKError';
 import { validateKernelConfig, normalizeKernelConfig } from './KernelConfig';
 import { ModuleLoader } from '../modules/ModuleLoader';
 import { ModuleCache } from '../modules/ModuleCache';
+import { AssetResolver } from '../modules/AssetResolver';
 import { ModuleRegistry } from '../modules/ModuleRegistry';
 import { APIProxy } from './network/APIProxy';
 import { CryptoAdapter } from './identity/CryptoAdapter';
@@ -68,12 +72,16 @@ export class RuntimeKernel {
   private readonly policyEngine = new PolicyEngine();
   private readonly intentBridge = new IntentBridge();
   private readonly dataBus = new DataBus();
-  private readonly telemetry = new TelemetryCollector();
+  private telemetry = new TelemetryCollector();
+  private diagnosticsTimer?: ReturnType<typeof setInterval>;
   private readonly moduleCache = new ModuleCache();
   private readonly moduleRegistry = new ModuleRegistry();
+  private assetResolver: AssetResolver | null = null;
+  private moduleTokens?: ModuleTokenManager;
   private moduleLoader: ModuleLoader | null = null;
   private apiProxy: APIProxy | null = null;
   private syncEngine: SyncEngine | null = null;
+  private readonly moduleSync = new Map<string, SyncEngine>();
 
   // ---------------------------------------------------------------
   // Public API — Lifecycle
@@ -119,10 +127,15 @@ export class RuntimeKernel {
       await this.doBoot();
       await this.doAuth();
 
+      if (this.config.diagnosticsEnabled && this.config.apiBaseUrl.startsWith('https://')) {
+        this.telemetry.setEndpoint(this.config.apiBaseUrl + '/api/telemetry/events', this.config.authToken, true);
+      }
+
       // Create API Proxy after auth is complete
       if (this.config) {
         this.apiProxy = new APIProxy({
           baseUrl: this.config.apiBaseUrl,
+          trustedTokenFactoryUrls: this.config.trustedTokenFactoryUrls,
           authToken: this.config.authToken,
           dataBus: this.dataBus,
           telemetry: this.telemetry,
@@ -131,21 +144,7 @@ export class RuntimeKernel {
 
       // Create SyncEngine after API proxy is available
       if (this.config && this.apiProxy) {
-        const syncStorage = createPlatformStorage({
-          id: `${this.config.tenantId}:__sync__`,
-          encryptionKey: this.config.encryptionKey,
-        });
-        const conflictResolver = new ConflictResolver(
-          { defaultStrategy: 'latest-timestamp', maxConflictQueueSize: 50, conflictTTL: 3600 },
-          this.dataBus,
-        );
-        this.syncEngine = new SyncEngine(
-          syncStorage,
-          this.apiProxy,
-          conflictResolver,
-          this.dataBus,
-          { nodeId: `${this.config.tenantId}:${this.config.userId}` },
-        );
+        this.syncEngine = this.createSyncEngine();
         this.log.debug('SyncEngine initialized');
       }
 
@@ -174,7 +173,12 @@ export class RuntimeKernel {
           budget: PERFORMANCE_BUDGETS.SDK_BOOT_MS,
         },
       });
+      if (this.config.diagnosticsEnabled && this.config.apiBaseUrl.startsWith('https://')) {
+        void this.telemetry.flush();
+        this.diagnosticsTimer = setInterval(() => { void this.telemetry.flush(); }, 60_000);
+      }
     } catch (err) {
+      this.reportFailure('boot');
       // Clean up boot timer if still running
       if (timer.isRunning(BOOT_TIMER_LABEL)) {
         timer.end(BOOT_TIMER_LABEL);
@@ -202,6 +206,7 @@ export class RuntimeKernel {
       this.tokenRefreshManager.stopMonitoring();
     }
 
+    for (const engine of this.moduleSync.values()) engine.stop();
     // Stop auto-sync while suspended
     if (this.syncEngine) {
       this.syncEngine.stop();
@@ -223,6 +228,7 @@ export class RuntimeKernel {
       this.tokenRefreshManager.startMonitoring(this.config.authToken);
     }
 
+    for (const engine of this.moduleSync.values()) engine.start();
     // Restart auto-sync
     if (this.syncEngine) {
       this.syncEngine.start();
@@ -241,12 +247,16 @@ export class RuntimeKernel {
     this.log.info('Kernel shutdown requested');
     this.transition('SHUTDOWN');
 
+    clearInterval(this.diagnosticsTimer);
+    this.diagnosticsTimer = undefined;
     // Stop token refresh
     if (this.tokenRefreshManager) {
       this.tokenRefreshManager.stopMonitoring();
       this.tokenRefreshManager = null;
     }
 
+    for (const engine of this.moduleSync.values()) engine.stop();
+    this.moduleSync.clear();
     // Stop and clear sync engine
     if (this.syncEngine) {
       this.syncEngine.stop();
@@ -259,9 +269,13 @@ export class RuntimeKernel {
     this.dataBus.clear();
     this.moduleRegistry.clear();
     this.moduleCache.clear();
+    this.moduleTokens?.dispose();
+    this.moduleTokens = undefined;
     this.moduleLoader = null;
+    this.assetResolver = null;
     this.apiProxy = null;
     await this.telemetry.flush();
+    if (this.config?.diagnosticsEnabled) this.telemetry = new TelemetryCollector();
 
     // Remove all event listeners
     this.emitter.removeAllListeners();
@@ -333,6 +347,12 @@ export class RuntimeKernel {
     return this.dataBus;
   }
 
+  reportFailure(phase: 'boot' | 'policy' | 'catalog' | 'render'): void {
+    if (!this.config?.diagnosticsEnabled || !this.config.apiBaseUrl.startsWith('https://')) return;
+    this.telemetry.track({ type: 'error', timestamp: Date.now(), tenantId: '', userId: '', data: { phase } });
+    if (phase === 'boot' || phase === 'render') void this.telemetry.flush();
+  }
+
   /** Get the telemetry collector */
   getTelemetry(): TelemetryCollector {
     return this.telemetry;
@@ -341,6 +361,10 @@ export class RuntimeKernel {
   /** Get the module registry */
   getModuleRegistry(): ModuleRegistry {
     return this.moduleRegistry;
+  }
+
+  getAssetResolver(): AssetResolver | null {
+    return this.assetResolver;
   }
 
   /** Get the module loader (null until boot initializes it) */
@@ -353,9 +377,29 @@ export class RuntimeKernel {
     return this.apiProxy;
   }
 
-  /** Get the sync engine (null until boot initializes it) */
-  getSyncEngine(): SyncEngine | null {
-    return this.syncEngine;
+  private createSyncEngine(moduleId?: string): SyncEngine {
+    if (!this.config || !this.apiProxy) throw SDKError.kernel('Sync requires an active session');
+    const { tenantId, userId, encryptionKey } = this.config;
+    const scope = [tenantId, userId, '__sync__'];
+    if (this.config.storageNamespace) scope.unshift(this.config.storageNamespace);
+    if (moduleId) scope.push(moduleId);
+    const storage = createPlatformStorage({ id: scope.map(encodeURIComponent).join(':'), encryptionKey });
+    const resolver = new ConflictResolver(
+      { defaultStrategy: 'latest-timestamp', maxConflictQueueSize: 50, conflictTTL: 3600 },
+      this.dataBus,
+    );
+    return new SyncEngine(storage, this.apiProxy, resolver, this.dataBus, { nodeId: `${tenantId}:${userId}` });
+  }
+
+  /** Keep the host queue separate from each module's local collections. */
+  getSyncEngine(moduleId?: string): SyncEngine | null {
+    if (!moduleId || !this.syncEngine) return this.syncEngine;
+    let engine = this.moduleSync.get(moduleId);
+    if (!engine) {
+      engine = this.createSyncEngine(moduleId);
+      this.moduleSync.set(moduleId, engine);
+    }
+    return engine;
   }
 
   /** Get the user roles extracted from the JWT during auth */
@@ -514,8 +558,10 @@ export class RuntimeKernel {
           },
         });
         if (response.ok) {
-          const remotePolicies = await response.json();
-          if (Array.isArray(remotePolicies) && remotePolicies.length > 0) {
+          const responseBody = await response.json();
+          const remotePolicies = Array.isArray(responseBody) ? responseBody : responseBody?.rules;
+          if (!Array.isArray(remotePolicies)) throw new Error('Invalid policy response');
+          if (remotePolicies.length > 0) {
             // Merge remote policies with default-allow (remote policies take higher priority)
             this.policyEngine.loadPolicies([
               { id: 'default-allow-all', effect: 'allow' as const, resource: '*', action: '*', priority: 0, conditions: [] },
@@ -523,8 +569,11 @@ export class RuntimeKernel {
             ]);
             this.log.info('Remote policies loaded', { count: remotePolicies.length });
           }
+        } else {
+          this.reportFailure('policy');
         }
       } catch (err) {
+        this.reportFailure('policy');
         const message = err instanceof Error ? err.message : String(err);
         this.log.warn('Failed to fetch remote policies, continuing with default-allow', { error: message });
       }
@@ -556,59 +605,67 @@ export class RuntimeKernel {
     // PKI config: always provide CryptoAdapter so per-module signingPublicKey
     // (stapled by server in each manifest) can be used for verification.
     // The global signingPublicKey is a fallback for manifests without a stapled key.
+    const factoryKey = this.config.tokenFactoryEncryptionKey ?? this.config.encryptionKey;
     const pkiConfig = {
-      cryptoAdapter: new CryptoAdapter(),
+      tokenFactoryEncryptionKey: factoryKey,
+      cryptoAdapter: new CryptoAdapter(this.config.requireVerifiedModules),
+      requireVerifiedModules: this.config.requireVerifiedModules,
       publicKey: this.config.signingPublicKey,
     };
 
     // Create ModuleTokenManager when encryptionKey is configured
     let moduleTokenManager: ModuleTokenManager | undefined;
-    if (this.config.encryptionKey && this.apiProxy) {
+    if (factoryKey && this.apiProxy) {
       moduleTokenManager = new ModuleTokenManager({
         apiProxy: this.apiProxy,
         cryptoAdapter: new CryptoAdapter(),
         dataBus: this.dataBus,
-        encryptionKey: this.config.encryptionKey,
+        encryptionKey: factoryKey,
       });
     }
 
-    this.moduleLoader = new ModuleLoader(moduleRegistryUrl, this.moduleCache, undefined, moduleTokenManager, pkiConfig);
+    this.moduleTokens = moduleTokenManager;
+    this.assetResolver = new AssetResolver(this.config.apiBaseUrl, this.moduleCache);
+    const loader = new ModuleLoader(moduleRegistryUrl, this.moduleCache, undefined, moduleTokenManager, pkiConfig, this.assetResolver,
+      this.config.subscriberCatalog ? this.config.authToken : undefined,
+      hostedCapabilities(!!this.config.attachmentHandler?.pick,
+        !!this.config.mediaPlayer?.Player && typeof this.config.mediaPlayer.allows==='function',this.config.screenCapabilities,
+        typeof this.config.documentViewer?.resolve==='function' && !!this.config.documentViewer.Pdf,
+        !!this.config.signatureCapture?.Pad && typeof this.config.signatureCapture.alternative==='function',
+        typeof this.config.verifyIdentity==='function',supportsCheckout(this.config.checkout),supportsMessaging(this.config.messaging),typeof this.config.handoff==='function'));
+    this.moduleLoader = loader;
 
     try {
       // Fetch the module list from the API
-      const modules = await this.moduleLoader.loadModuleList();
+      const modules = await loader.loadModuleList();
       this.log.info('Module list fetched', { count: modules.length });
 
-      // Register each module in the registry
-      for (const moduleSummary of modules) {
-        try {
-          // Load the full manifest for this module
-          const manifest = await this.moduleLoader.loadManifest(moduleSummary.id);
+      if (this.config.lazyModules) return;
 
-          // Register in the registry (creates instance in 'loading' state)
-          this.moduleRegistry.register(manifest);
-
-          // Transition to 'ready' state since we have the manifest
-          this.moduleRegistry.setModuleState(manifest.id, 'ready');
-
-          this.log.debug('Module registered', {
-            moduleId: manifest.id,
-            version: manifest.version,
-          });
-        } catch (moduleErr) {
-          // Log and continue — don't crash the kernel for a single module failure
-          const message = moduleErr instanceof Error ? moduleErr.message : String(moduleErr);
-          this.log.warn('Failed to load/register module, skipping', {
-            moduleId: moduleSummary.id,
-            error: message,
-          });
-        }
+      // Keep eager registration in catalog order while bounding concurrent downloads.
+      const batchSize = 4;
+      for (let i = 0; i < modules.length; i += batchSize) {
+        const batch = modules.slice(i, i + batchSize);
+        const results = await Promise.allSettled(batch.map(item => loader.loadManifest(item.id)));
+        results.forEach((result, index) => {
+          try {
+            if (result.status === 'rejected') throw result.reason;
+            this.moduleRegistry.register(result.value);
+            this.moduleRegistry.setModuleState(result.value.id, 'ready');
+          } catch (error) {
+            this.log.warn('Failed to load/register module, skipping', {
+              moduleId: batch[index].id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        });
       }
 
       this.log.info('Module sync phase: complete', {
         registeredCount: this.moduleRegistry.getAll().length,
       });
     } catch (err) {
+      this.reportFailure('catalog');
       // Network or API failure fetching the module list.
       // Log the error but do not re-throw — the kernel can still boot
       // with zero modules. Modules can be loaded on demand later.

@@ -19,12 +19,36 @@ export type KernelState =
 
 /** Kernel configuration provided by host app via SDKProvider */
 export interface KernelConfig {
+  /** Restrict screen features on a staged host. Omit for the built-in SDK set. */
+  mapProvider?: import('../schema/location-picker').MapProvider;
+  requestForegroundLocation?: import('../schema/location-picker').ForegroundLocation;
+  documentViewer?: import('../schema/document-viewer').DocumentViewerAdapter;
+  mediaPlayer?: import('../schema/media-player').MediaPlayerAdapter;
+  checkout?: import('../schema/checkout').CheckoutProvider;
+  verifyIdentity?: import('../schema/verification').VerificationHandler;
+  handoff?: import('../schema/handoff').HandoffHandler;
+  messaging?: import('../schema/messages').MessagingService;
+  signatureCapture?: import('../schema/signature').SignatureAdapter;
+  attachmentHandler?: import('../schema/attachment').AttachmentHandler;
+  screenCapabilities?: readonly string[];
+  /** Optional host connectivity signal. Undefined means connectivity is unknown. */
+  isOffline?: () => boolean;
   authToken: string;
   tenantId: string;
   userId: string;
   apiBaseUrl: string;
   /** Module registry/management server URL. Defaults to apiBaseUrl when not set. */
   moduleRegistryUrl?: string;
+  /** Use the platform's authenticated, plan-scoped catalog instead of a standalone registry. */
+  subscriberCatalog?: boolean;
+  /** Opt in to operational timings and failure phases at the configured HTTPS API. */
+  diagnosticsEnabled?: boolean;
+  /** Require registry certificate status and cryptographic manifest verification. */
+  requireVerifiedModules?: boolean;
+  /** Exact HTTPS endpoints approved by the host for subscriber token exchange. */
+  trustedTokenFactoryUrls?: string[];
+  /** Defer manifest and asset downloads until module open. Defaults to eager registration. */
+  lazyModules?: boolean;
   zones: Record<string, ZoneConfig>;
   designTokens?: DesignTokens;
   onTokenRefresh?: () => Promise<string>;
@@ -32,6 +56,8 @@ export interface KernelConfig {
   onModuleClose?: (moduleId: string) => void;
   /** Called when the active screen changes within a module. Host can use to update its own header. */
   onScreenChange?: (info: ScreenChangeInfo) => void;
+  /** Optional additional veto for inline links within the active module. */
+  allowTextLink?: (route:{moduleId:string;screenId:string;targetScreenId:string})=>boolean;
   intentHandlers?: Record<string, IntentHandler>;
   debug?: boolean;
   /** Organization identifier (e.g., 'etisalat-uae', 'acme-bank') */
@@ -44,8 +70,12 @@ export interface KernelConfig {
   accountIdentifier?: AccountIdentifierConfig;
   /** PEM-encoded public key for module signature verification (RSA or Ed25519) */
   signingPublicKey?: string;
-  /** Shared encryption key for decrypting sensitive manifest fields (must match backend MODULE_ENCRYPTION_KEY) */
+  /** Local storage encryption key. Legacy hosts also use it for factory URL decryption. */
   encryptionKey?: string;
+  /** Optional storage boundary for deployments sharing a tenant and subscriber ID. */
+  storageNamespace?: string;
+  /** Dedicated key for factory URLs encrypted with the backend MODULE_ENCRYPTION_KEY. */
+  tokenFactoryEncryptionKey?: string;
   /** Locale code for i18n (e.g., 'en', 'ar', 'he'). Changes trigger RTL + string updates. */
   locale?: string;
 }

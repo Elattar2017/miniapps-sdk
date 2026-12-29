@@ -56,7 +56,7 @@ export interface ICryptoAdapter {
   encrypt(data: string, key: string): Promise<string>;
   decrypt(ciphertext: string, key: string): Promise<string>;
   generateKey(): Promise<string>;
-  verifySignature(data: string, signature: string, publicKey: string): Promise<boolean>;
+  verifySignature(data: string, signature: string, publicKey: string, requireVerification?: boolean): Promise<boolean>;
   secureStore(key: string, value: string): Promise<void>;
   secureRetrieve(key: string): Promise<string | null>;
   secureDelete(key: string): Promise<void>;

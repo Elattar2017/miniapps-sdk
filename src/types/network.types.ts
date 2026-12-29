@@ -12,8 +12,10 @@ export interface APIRequestOptions {
   headers?: Record<string, string>;
   body?: unknown;
   timeout?: number;
+  /** Additional GET or HEAD attempts, capped at two. Writes are never replayed. */
   retries?: number;
   skipAuth?: boolean;
+  moduleId?: string;
 }
 
 /** Normalized API response returned by the proxy */
@@ -28,6 +30,7 @@ export interface APIResponse {
 /** Configuration for the APIProxy constructor */
 export interface APIProxyConfig {
   baseUrl: string;
+  trustedTokenFactoryUrls?: string[];
   authToken: string;
   dataBus?: DataBus;
   telemetry?: TelemetryCollector;

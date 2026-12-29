@@ -422,7 +422,28 @@ describe('ScreenRenderer data source caching', () => {
     });
   });
 
+  it('keeps the open release when a newer version becomes available', async () => {
+    mockModuleRegistry.get.mockReturnValue({ state: 'active', manifest: { id: 'mod1', version: '1.0.0' } });
+    mockModuleLoader.loadManifest.mockResolvedValue({ id: 'mod1', version: '2.0.0' });
+    mockModuleLoader.loadScreen.mockResolvedValue({ id: 'screen1', body: { type: 'text' } });
+    await renderAndWait(createScreenRenderer().element);
+    expect(mockModuleLoader.loadScreen).toHaveBeenCalledWith('mod1', 'screen1', '1.0.0');
+    expect(mockModuleLoader.loadManifest).not.toHaveBeenCalled();
+  });
+
   describe('cache key format', () => {
+    it('separates requests with different bodies at the same endpoint', async () => {
+      mockModuleLoader.loadScreen.mockResolvedValue({
+        id: 'screen1', title: 'Test', body: { type: 'text' },
+        dataSources: {
+          a: { api: '/items', method: 'POST', body: { id: 1 } },
+          b: { api: '/items', method: 'POST', body: { id: 2 } },
+        },
+      });
+      await renderAndWait(createScreenRenderer().element);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
     it('cache key uses full URL including base URL', async () => {
       mockModuleLoader.loadScreen.mockResolvedValue({
         id: 'screen1',
@@ -470,4 +491,62 @@ describe('ScreenRenderer data source caching', () => {
       );
     });
   });
+});
+
+describe('region refresh and retry',()=>{
+  const latest=()=>mockSchemaInterpreter.interpretScreen.mock.calls.at(-1)[1];
+  const setup=async()=>{
+    mockModuleLoader.loadScreen.mockResolvedValue({
+      id:'screen1',title:'Region',body:{type:'column',children:[]},
+      dataSources:{items:{api:'/items',method:'GET'},other:{api:'/other',method:'GET'}},
+    });
+    return renderAndWait(createScreenRenderer().element);
+  };
+  it('bypasses cache for an explicit refresh, retains records on error and leaves other data alone',async()=>{
+    const tree=await setup();
+    const before=latest().data;
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    mockFetch.mockResolvedValueOnce({ok:false,status:503});
+    await act(async()=>{latest().reloadSource('items');});
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(latest().sourceStatus.items).toBe('Stale error');
+    expect(latest().sourceStatus.other).toBe('');
+    expect(latest().data).toEqual(before);
+    mockFetch.mockResolvedValueOnce({ok:true,json:async()=>[]});
+    await act(async()=>{latest().reloadSource('items');});
+    expect(latest().sourceStatus.items).toBe('Empty');
+    expect(latest().data.items).toEqual([]);
+    act(()=>tree.unmount());
+  });
+  it('uses an explicit host offline signal, then retries only the requested source',async()=>{
+    let offline=true;
+    (useKernel as jest.Mock)().config.isOffline=()=>offline;
+    const tree=await setup();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(latest().sourceStatus).toMatchObject({items:'Offline',other:'Offline'});
+    offline=false;
+    await act(async()=>{latest().reloadSource('items');});
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(latest().sourceStatus).toMatchObject({items:'',other:'Offline'});
+    act(()=>tree.unmount());
+  });
+});
+
+test('a late response cannot replace newer data or a newer region status',async()=>{
+  mockModuleLoader.loadScreen.mockResolvedValue({
+    id:'screen1',title:'Region',body:{type:'column',children:[]},
+    dataSources:{items:{api:'/items',method:'GET',cachePolicy:'no-cache'}},
+  });
+  const tree=await renderAndWait(createScreenRenderer().element);
+  const latest=()=>mockSchemaInterpreter.interpretScreen.mock.calls.at(-1)[1];
+  let finish!:(response:unknown)=>void;
+  mockFetch.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+  act(()=>latest().reloadSource('items'));
+  expect(latest().sourceStatus.items).toBe('Refreshing');
+  mockFetch.mockResolvedValueOnce({ok:true,json:async()=>['new']});
+  await act(async()=>{latest().onAction({action:'api_call',dataSource:'items'});});
+  await act(async()=>{finish({ok:true,json:async()=>['old']});});
+  expect(latest().data.items).toEqual(['new']);
+  expect(latest().sourceStatus.items).toBe('');
+  act(()=>tree.unmount());
 });

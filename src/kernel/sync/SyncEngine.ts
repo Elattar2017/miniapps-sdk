@@ -36,6 +36,7 @@ export class SyncEngine {
   private readonly dataBus: DataBus | undefined;
   private readonly config: SyncEngineConfig;
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private activeIntervalMs?: number;
   private trackedCollections = new Set<string>();
   private syncingCollections = new Set<string>();
 
@@ -107,7 +108,8 @@ export class SyncEngine {
         });
         if (pushResponse.ok) {
           for (const entry of dirtyEntries) {
-            this.markClean(collection, entry.id);
+            // trackChange replaces the entry. Only acknowledge the revision sent.
+            if (collectionMap.get(entry.id) === entry) this.markClean(collection, entry.id);
           }
           result.synced += dirtyEntries.length;
         } else {
@@ -117,16 +119,18 @@ export class SyncEngine {
 
       // 2. Pull remote changes
       const since = this.lastSyncTimes.get(collection) ?? undefined;
+      const pullStartedAt = Date.now();
       const pullResponse = await this.apiProxy.request(`/api/sync/${collection}/pull`, {
         method: "POST",
         body: { since },
       });
       // Handle both wrapped { entries: [...] } (real server) and bare array (legacy/compat)
-      const pullPayload = pullResponse.data as { entries?: SyncEntry[] } | SyncEntry[] | null;
-      const remoteEntries = Array.isArray(pullPayload)
-        ? pullPayload
-        : (pullPayload?.entries ?? []);
-      if (pullResponse.ok && remoteEntries.length > 0) {
+      const payload = pullResponse.data as { entries?: SyncEntry[]; serverTime?: number } | SyncEntry[] | null;
+      const remoteEntries = Array.isArray(payload) ? payload : payload?.entries;
+      if (!pullResponse.ok || !Array.isArray(remoteEntries)) {
+        throw new Error('Sync pull failed or returned an invalid collection');
+      }
+      if (remoteEntries.length > 0) {
         for (const remoteEntry of remoteEntries) {
           const localEntry = collectionMap.get(remoteEntry.id);
           if (!localEntry) {
@@ -157,12 +161,14 @@ export class SyncEngine {
         }
       }
 
-      this.lastSyncTimes.set(collection, Date.now());
+      const serverTime = !Array.isArray(payload) && payload?.serverTime;
+      const cursor = typeof serverTime === 'number' && Number.isFinite(serverTime) ? serverTime : pullStartedAt;
 
       // Gap 1: Persist all updated entries + index + sync times to storage
       this.persistCollection(collection);
       this.persistEntriesIndex();
-      this.persistSyncTimes();
+      this.persistSyncTimes(collection, cursor);
+      this.lastSyncTimes.set(collection, cursor);
 
       // Gap 5: Prune old clean entries
       this.pruneStaleEntries(collection);
@@ -198,12 +204,13 @@ export class SyncEngine {
   /** Start auto-sync interval. Uses provided intervalMs or syncIntervalMs from config. */
   start(intervalMs?: number): void {
     if (this.autoSyncTimer) return; // already running
-    const resolvedInterval = intervalMs ?? this.config.syncIntervalMs;
+    const resolvedInterval = intervalMs ?? this.activeIntervalMs ?? this.config.syncIntervalMs;
     if (!resolvedInterval || resolvedInterval <= 0) {
       this.log.debug('Auto-sync not started: no syncIntervalMs configured');
       return;
     }
     this.log.info('Auto-sync started', { intervalMs: resolvedInterval });
+    this.activeIntervalMs = resolvedInterval;
     this.autoSyncTimer = setInterval(() => {
       this.syncAll().catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -229,6 +236,10 @@ export class SyncEngine {
 
   getLastSyncTime(collection: string): number | null {
     return this.lastSyncTimes.get(collection) ?? null;
+  }
+
+  getCollectionData(collection: string): unknown[] {
+    return Array.from(this.entries.get(collection)?.values() ?? [], entry => entry.data);
   }
 
   getTrackedCollections(): string[] {
@@ -285,11 +296,12 @@ export class SyncEngine {
   }
 
   /** Persist lastSyncTimes to storage (Gap 4) */
-  private persistSyncTimes(): void {
+  private persistSyncTimes(updatedCollection: string, cursor: number): void {
     const times: Record<string, number> = {};
     for (const [collection, ts] of this.lastSyncTimes) {
       times[collection] = ts;
     }
+    times[updatedCollection] = cursor;
     this.storage.setString(SYNC_TIMES_KEY, JSON.stringify(times));
   }
 

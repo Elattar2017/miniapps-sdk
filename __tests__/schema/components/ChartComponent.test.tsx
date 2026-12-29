@@ -55,8 +55,8 @@ describe('ChartComponent', () => {
     expect(tree!.toJSON()).toBeTruthy();
   });
 
-  it('shows chart type label for bar chart', () => {
-    const node = makeNode({ chartType: 'bar' });
+  it('shows configured title for bar chart', () => {
+    const node = makeNode({ chartType: 'bar', chartTitle: 'Bar Chart' });
     const ctx = makeContext();
     let tree: ReactTestRenderer;
     act(() => {
@@ -66,8 +66,8 @@ describe('ChartComponent', () => {
     expect(labels.length).toBeGreaterThan(0);
   });
 
-  it('shows chart type label for line chart', () => {
-    const node = makeNode({ chartType: 'line' });
+  it('shows configured title for line chart', () => {
+    const node = makeNode({ chartType: 'line', chartTitle: 'Line Chart' });
     const ctx = makeContext();
     let tree: ReactTestRenderer;
     act(() => {
@@ -77,8 +77,8 @@ describe('ChartComponent', () => {
     expect(labels.length).toBeGreaterThan(0);
   });
 
-  it('shows chart type label for pie chart', () => {
-    const node = makeNode({ chartType: 'pie' });
+  it('shows configured title for pie chart', () => {
+    const node = makeNode({ chartType: 'pie', chartTitle: 'Pie Chart' });
     const ctx = makeContext();
     let tree: ReactTestRenderer;
     act(() => {
@@ -138,23 +138,22 @@ describe('ChartComponent', () => {
     act(() => {
       tree = create(React.createElement(ChartComponent, { node, context: ctx }));
     });
-    const labels = tree!.root.findAll((el: any) => el.children?.includes('Bar Chart'));
+    const labels = tree!.root.findAll((el: any) => el.props.accessibilityLabel === 'bar chart with 1 data points');
     expect(labels.length).toBeGreaterThan(0);
   });
 
-  it('defaults to "No data" when chartData not specified', () => {
+  it('shows loading state while chartData is unresolved', () => {
     const node: SchemaNode = { type: 'chart', chartType: 'pie' };
     const ctx = makeContext();
     let tree: ReactTestRenderer;
     act(() => {
       tree = create(React.createElement(ChartComponent, { node, context: ctx }));
     });
-    const noDataLabels = tree!.root.findAll((el: any) => el.children?.includes('No data'));
-    expect(noDataLabels.length).toBeGreaterThan(0);
+    expect(tree!.root.findAllByProps({ children: 'Loading...' }).length).toBeGreaterThan(0);
   });
 
-  it('renders with border styling', () => {
-    const node = makeNode();
+  it('renders configured border styling', () => {
+    const node = makeNode({ style: { borderWidth: 1 } });
     const ctx = makeContext();
     let tree: ReactTestRenderer;
     act(() => {

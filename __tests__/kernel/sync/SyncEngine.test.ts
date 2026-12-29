@@ -136,6 +136,44 @@ describe('SyncEngine', () => {
   });
 
   describe('sync()', () => {
+    it('retains the last good cursor across a failed pull and retry', async () => {
+      const { engine, apiProxy } = createEngine();
+      apiProxy.request.mockResolvedValueOnce({ ok: true, data: { entries: [], serverTime: 123 } });
+      await engine.sync('tasks');
+      apiProxy.request.mockResolvedValueOnce({ ok: false, status: 503, data: null });
+      expect((await engine.sync('tasks')).errors).toBe(1);
+      expect(engine.getLastSyncTime('tasks')).toBe(123);
+      await engine.sync('tasks');
+      expect(apiProxy.request).toHaveBeenLastCalledWith('/api/sync/tasks/pull',
+        expect.objectContaining({ body: { since: 123 } }));
+    });
+
+    it('preserves a newer edit made during push, including on restart', async () => {
+      const { engine, storage, apiProxy, conflictResolver } = createEngine();
+      engine.trackChange('tasks', '1', 'first');
+      const pushing = engine.sync('tasks');
+      engine.trackChange('tasks', '1', 'second');
+      await pushing;
+      const restored = new SyncEngine(storage, apiProxy, conflictResolver, undefined, { nodeId: 'client-1' });
+      expect(restored.getDirtyEntries('tasks').map(entry => entry.data)).toEqual(['second']);
+    });
+
+    it('replays an offline edit once after restart and keeps its acknowledgement on the next restart', async () => {
+      const { engine, storage, apiProxy, conflictResolver } = createEngine();
+      const restart = () => new SyncEngine(storage, apiProxy, conflictResolver, undefined, { nodeId: 'client-1' });
+      engine.trackChange('tasks', 'offline', { title: 'unsent' });
+      apiProxy.request.mockRejectedValueOnce(new Error('offline'));
+      await engine.sync('tasks');
+      const recovered = restart();
+      expect(recovered.getDirtyEntries('tasks').map(entry => entry.data)).toEqual([{ title: 'unsent' }]);
+      apiProxy.request.mockClear();
+      await recovered.sync('tasks');
+      const next = restart();
+      expect(next.getDirtyEntries('tasks')).toHaveLength(0);
+      await next.sync('tasks');
+      expect(apiProxy.request.mock.calls.filter(([path]) => path.endsWith('/push'))).toHaveLength(1);
+    });
+
     it('pushes dirty entries and pulls remote changes', async () => {
       const { engine, apiProxy } = createEngine();
       engine.trackChange('tasks', 'task-1', { title: 'local' });

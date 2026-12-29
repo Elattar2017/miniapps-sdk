@@ -75,6 +75,62 @@ describe('TelemetryCollector — offline persistence', () => {
     storage = createMockStorage();
   });
 
+  it('serializes overlapping deliveries and preserves events added during upload', async () => {
+    collector.setEndpoint('https://telemetry.test/events', 'fixture');
+    let finish!: (response: Response) => void;
+    mockFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    collector.track(createEvent({ data: { idx: 1 } }));
+    const sending = collector.flush();
+    const second = collector.flush();
+    collector.track(createEvent({ data: { idx: 2 } }));
+    finish(mockResponse(200));
+    await Promise.all([sending, second]);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(collector.getEvents().map(event => event.data.idx)).toEqual([2]);
+  });
+
+  it('checkpoints 500-event batches and retries only the unacknowledged suffix', async () => {
+    collector.setStorage(storage);
+    collector.setEndpoint('https://telemetry.test/events', 'fixture');
+    for (let idx = 0; idx < 501; idx++) collector.track(createEvent({ data: { idx } }));
+    const ack = (accepted: number) => ({ ok: true, status: 202, json: async () => ({ accepted }) });
+    mockFetch.mockResolvedValueOnce(ack(500)).mockResolvedValueOnce(ack(0));
+    await collector.flush();
+    expect(collector.getBufferSize()).toBe(1);
+    expect(collector.getPersistedCount()).toBe(1);
+    mockFetch.mockResolvedValueOnce(ack(1));
+    await collector.flush();
+    const batches = mockFetch.mock.calls.map(([, init]) => JSON.parse(init.body).events);
+    expect(batches.map(batch => batch.length)).toEqual([500, 1, 1]);
+    expect(batches[2][0].data.idx).toBe(500);
+    expect(collector.getPersistedCount()).toBe(0);
+    expect(collector.getBufferSize()).toBe(0);
+  });
+
+  it('keeps a failed storage write in memory', async () => {
+    collector.setStorage({ ...storage, setString: () => { throw new Error('no space'); } });
+    collector.track(createEvent());
+    await collector.flush();
+    expect(collector.getBufferSize()).toBe(1);
+  });
+
+  it('sends only approved measurements in diagnostics mode', async () => {
+    collector.setEndpoint('https://telemetry.test/events', 'fixture', true);
+    collector.track(createEvent({ type: 'api_request', data: {
+      status: 503, latencyMs: 81, url: 'https://private.invalid/user-id?token=secret',
+    }}));
+    collector.track(createEvent({ type: 'error', data: { phase: 'render', message: 'secret' } }));
+    collector.track(createEvent({ type: 'screen_viewed' }));
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 202, json: async () => ({ accepted: 2 }) });
+    await collector.flush();
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.events).toEqual([
+      { timestamp: expect.any(Number), type: 'api_request', data: { status: 503, latencyMs: 81 } },
+      { timestamp: expect.any(Number), type: 'error', data: { phase: 'render' } },
+    ]);
+    expect(collector.getBufferSize()).toBe(0);
+  });
+
   describe('flush without endpoint, with storage', () => {
     it('persists events to storage instead of dropping them', async () => {
       collector.setStorage(storage);

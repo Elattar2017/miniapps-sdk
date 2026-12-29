@@ -17,7 +17,7 @@ import {
 const mockMMKVInstance: Record<string, jest.Mock> = {
   getString: jest.fn(),
   set: jest.fn(),
-  delete: jest.fn(),
+  remove: jest.fn(),
   getAllKeys: jest.fn().mockReturnValue([]),
   contains: jest.fn().mockReturnValue(false),
   getNumber: jest.fn(),
@@ -27,7 +27,7 @@ const mockMMKVInstance: Record<string, jest.Mock> = {
 
 const MockMMKV = jest.fn().mockImplementation(() => mockMMKVInstance);
 
-jest.mock('react-native-mmkv', () => ({ MMKV: MockMMKV }), { virtual: true });
+jest.mock('react-native-mmkv', () => ({ createMMKV: MockMMKV }));
 
 // Suppress console output during tests
 beforeEach(() => {
@@ -107,11 +107,11 @@ describe('MMKVStorageBackend with mocked MMKV', () => {
     expect(mockMMKVInstance.set).toHaveBeenCalledWith('k', 'v');
   });
 
-  it('delete delegates to MMKV.delete', () => {
+  it('delete delegates to MMKV.remove', () => {
     const backend = createBackend();
     backend.delete('k');
 
-    expect(mockMMKVInstance.delete).toHaveBeenCalledWith('k');
+    expect(mockMMKVInstance.remove).toHaveBeenCalledWith('k');
   });
 
   it('getAllKeys delegates to MMKV.getAllKeys', () => {

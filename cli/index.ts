@@ -4,10 +4,10 @@
  * @module cli
  *
  * Commands:
- * - sdk init <name>     Scaffold a new module project
- * - sdk validate        Validate module manifest and screens
- * - sdk preview         Launch dev server for module preview
- * - sdk sign            Sign a module manifest with a private key
+ * - miniapps-sdk init <name>     Scaffold a new module project
+ * - miniapps-sdk validate        Validate module manifest and screens
+ * - miniapps-sdk preview         Launch dev server for module preview
+ * - miniapps-sdk sign            Sign a module manifest with a private key
  */
 
 import { initCommand } from './commands/init';
@@ -19,7 +19,7 @@ const HELP_TEXT = `
 Enterprise Module SDK CLI
 
 Usage:
-  sdk <command> [options]
+  miniapps-sdk <command> [options]
 
 Commands:
   init <name> [--vendor]  Scaffold a new module project
@@ -32,11 +32,11 @@ Options:
   --version, -v     Show CLI version
 
 Examples:
-  sdk init my-module
-  sdk validate ./my-module
-  sdk preview
-  sdk sign --key ./private.pem
-  sdk sign --key ./private.pem --manifest ./my-module/manifest.json
+  miniapps-sdk init my-module
+  miniapps-sdk validate ./my-module
+  miniapps-sdk preview
+  miniapps-sdk sign --key ./private.pem
+  miniapps-sdk sign --key ./private.pem --manifest ./my-module/manifest.json
 `;
 
 const VERSION = '1.0.0';
@@ -61,7 +61,7 @@ async function main(): Promise<void> {
         const name = args[1];
         if (!name) {
           console.error('Error: Module name is required.');
-          console.error('Usage: sdk init <name> [--vendor com.mycompany]');
+          console.error('Usage: miniapps-sdk init <name> [--vendor com.mycompany]');
           process.exit(1);
         }
         let initVendor: string | undefined;

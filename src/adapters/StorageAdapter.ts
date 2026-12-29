@@ -111,7 +111,8 @@ class InMemoryStorage implements IStorageBackend {
 interface MMKVInstance {
   getString(key: string): string | undefined;
   set(key: string, value: string | number | boolean): void;
-  delete(key: string): void;
+  delete?(key: string): void;
+  remove?(key: string): boolean;
   getAllKeys(): string[];
   contains(key: string): boolean;
   getNumber(key: string): number | undefined;
@@ -129,8 +130,8 @@ class MMKVStorageBackend implements IStorageBackend {
   constructor(opts: { id: string; encryptionKey?: string }) {
     try {
       // Dynamic import to detect MMKV availability at runtime
-      const { MMKV } = require('react-native-mmkv');
-      this.mmkv = new MMKV({ id: opts.id, encryptionKey: opts.encryptionKey });
+      const { createMMKV, MMKV } = require('react-native-mmkv');
+      this.mmkv = createMMKV ? createMMKV(opts) : new MMKV(opts);
     } catch {
       throw new Error('react-native-mmkv is not available');
     }
@@ -145,7 +146,9 @@ class MMKVStorageBackend implements IStorageBackend {
   }
 
   delete(key: string): void {
-    this.mmkv.delete(key);
+    if (this.mmkv.remove) this.mmkv.remove(key);
+    else if (this.mmkv.delete) this.mmkv.delete(key);
+    else throw new Error('Unsupported MMKV removal API');
   }
 
   getAllKeys(): string[] {
@@ -189,7 +192,7 @@ function createPlatformStorage(opts: { id: string; encryptionKey?: string }): IS
   try {
     return new MMKVStorageBackend(opts);
   } catch {
-    // MMKV not available, fall back to in-memory (shared by ID)
+    storageLogger.warn('MMKV initialization failed. Storage is limited to this process.');
     return new InMemoryStorage(opts.id);
   }
 }
@@ -669,6 +672,8 @@ class InMemorySQLiteStub {
  * Configuration for creating a StorageAdapter.
  */
 export interface StorageAdapterConfig {
+  storageNamespace?: string;
+  userId?: string;
   tenantId: string;
   moduleId: string;
   encryptionKey?: string;
@@ -682,11 +687,16 @@ export interface StorageAdapterConfig {
  */
 class StorageAdapter implements IStorageAdapter {
   private readonly kvStore: IStorageBackend;
+  get persistent(): boolean { return this.kvStore instanceof MMKVStorageBackend; }
   private readonly sqlStore: InMemorySQLiteStub;
   private readonly prefix: string;
 
   constructor(config: StorageAdapterConfig) {
-    this.kvStore = createPlatformStorage({ id: `${config.tenantId}:${config.moduleId}`, encryptionKey: config.encryptionKey });
+    const id = config.userId
+      ? [config.tenantId, config.userId, config.moduleId].map(encodeURIComponent).join(':')
+      : `${config.tenantId}:${config.moduleId}`;
+    const scopedId = config.storageNamespace ? encodeURIComponent(config.storageNamespace) + ':' + id : id;
+    this.kvStore = createPlatformStorage({ id: scopedId, encryptionKey: config.encryptionKey });
     this.sqlStore = new InMemorySQLiteStub();
     this.prefix = `${config.tenantId}:${config.moduleId}:`;
 

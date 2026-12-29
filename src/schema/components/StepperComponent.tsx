@@ -11,7 +11,8 @@
 import React, { useMemo, useCallback, useEffect, useRef } from 'react';
 import { SDKView, SDKText, SDKTouchableOpacity } from '../../adapters';
 import { iconRegistry } from '../icons';
-import type { SchemaComponentProps, SchemaNode } from '../../types';
+import { stepActions } from '../screen-contract';
+import type { SchemaComponentProps, SchemaNode, ActionConfig } from '../../types';
 
 /** Circle dimension lookup by indicatorSize */
 const INDICATOR_SIZES: Record<string, number> = {
@@ -103,87 +104,21 @@ export const StepperComponent: React.FC<SchemaComponentProps> = ({ node, context
   }, []);
 
   // ── Helpers ──
-  const markCompleted = useCallback((stepIdx: number) => {
-    if (!context) return;
-    const next = new Set(completedSteps);
-    next.add(stepIdx);
-    context.onStateChange(completedKey, JSON.stringify(Array.from(next)));
-  }, [context, completedKey, completedSteps]);
-
-  const fireStepChange = useCallback((idx: number) => {
-    if (!context || !node.onStepChange) return;
-    const pane = stepPanes[idx];
-    const eventPayload = { stepIndex: idx, stepTitle: pane?.title ?? '' };
-    if (Array.isArray(node.onStepChange)) {
-      for (const action of node.onStepChange) {
-        context.onAction({ ...action, payload: { ...(action.payload ?? {}), ...eventPayload } });
-      }
-    } else {
-      context.onAction({ ...node.onStepChange, payload: { ...(node.onStepChange.payload ?? {}), ...eventPayload } });
-    }
-  }, [context, node.onStepChange, stepPanes]);
-
-  const goToStep = useCallback((idx: number) => {
+  const goToStep = useCallback((idx: number | null) => {
     if (!context || idx === safeIndex) return;
-    // Mark current step as completed when moving forward
-    if (idx > safeIndex) {
-      markCompleted(safeIndex);
-    }
-    context.onStateChange(stateKey, idx);
-    fireStepChange(idx);
-  }, [context, stateKey, safeIndex, markCompleted, fireStepChange]);
+    const effects = stepActions(nodeId, safeIndex, idx, Array.from(completedSteps),
+      stepPanes[safeIndex]?.validateFields, idx === null ? node.onComplete : node.onStepChange,
+      idx === null ? undefined : stepPanes[idx]?.title);
+    for (const action of effects) context.onAction(action as unknown as ActionConfig);
+  }, [context, nodeId, safeIndex, completedSteps, stepPanes, node.onComplete, node.onStepChange]);
 
-  const handleNext = useCallback(() => {
-    if (safeIndex >= stepPanes.length - 1) return;
-    const step = stepPanes[safeIndex];
-    // If step has validateFields, fire validate action first then advance
-    if (step?.validateFields && context) {
-      const fields = typeof step.validateFields === 'string'
-        ? (step.validateFields as string).split(',').map((s: string) => s.trim())
-        : (step.validateFields as string[]);
-      context.onAction({
-        action: 'validate',
-        fields,
-        onValid: {
-          action: 'update_state',
-          key: stateKey,
-          value: safeIndex + 1,
-        },
-      } as Parameters<typeof context.onAction>[0]);
-      markCompleted(safeIndex);
-      fireStepChange(safeIndex + 1);
-      return;
-    }
-    goToStep(safeIndex + 1);
-  }, [safeIndex, stepPanes, context, stateKey, markCompleted, fireStepChange, goToStep]);
-
-  const handlePrev = useCallback(() => {
-    if (safeIndex <= 0) return;
-    goToStep(safeIndex - 1);
-  }, [safeIndex, goToStep]);
-
-  const handleSubmit = useCallback(() => {
-    if (!context) return;
-    markCompleted(safeIndex);
-    if (node.onComplete) {
-      if (Array.isArray(node.onComplete)) {
-        for (const action of node.onComplete) {
-          context.onAction(action);
-        }
-      } else {
-        context.onAction(node.onComplete);
-      }
-    }
-  }, [context, safeIndex, markCompleted, node.onComplete]);
-
-  const handleIndicatorPress = useCallback((idx: number) => {
-    if (idx === safeIndex) return;
-    if (!allowSkip && linear) {
-      // In linear mode without skip, only allow going to completed steps or adjacent next
-      if (!completedSteps.has(idx) && idx !== safeIndex + 1) return;
-    }
+  const handleNext = () => goToStep(safeIndex + 1);
+  const handlePrev = () => goToStep(safeIndex - 1);
+  const handleSubmit = () => goToStep(null);
+  const handleIndicatorPress = (idx: number) => {
+    if (!allowSkip && linear && idx > safeIndex + 1 && !completedSteps.has(idx)) return;
     goToStep(idx);
-  }, [safeIndex, allowSkip, linear, completedSteps, goToStep]);
+  };
 
   // ── Render helpers ──
 

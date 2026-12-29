@@ -9,6 +9,7 @@
  * Phase 1 structural-only verification for backward compatibility.
  */
 
+import { releasePayload } from '../../modules/releasePayload';
 import { sha256 } from '../../utils/crypto';
 import { logger } from '../../utils/logger';
 import type { ModuleManifest, SignatureVerification, ICryptoAdapter } from '../../types';
@@ -26,6 +27,8 @@ const MIN_SIGNATURE_BYTES = 32;
 
 /** Configuration for PKIVerifier */
 export interface PKIVerifierConfig {
+  requireVerifiedModules?: boolean;
+  tokenFactoryEncryptionKey?: string;
   /** CryptoAdapter instance for cryptographic signature verification */
   cryptoAdapter?: ICryptoAdapter;
   /** Public key for signature verification (PEM or base64-encoded) */
@@ -38,11 +41,15 @@ export class PKIVerifier {
   private readonly log = logger.child({ component: 'PKIVerifier' });
   private readonly cryptoAdapter?: ICryptoAdapter;
   private readonly publicKey?: string;
+  private readonly factoryKey?: string;
+  private readonly requireVerifiedModules: boolean;
   private readonly revocationChecker?: RevocationChecker;
 
   constructor(config?: PKIVerifierConfig) {
     this.cryptoAdapter = config?.cryptoAdapter;
     this.publicKey = config?.publicKey;
+    this.factoryKey = config?.tokenFactoryEncryptionKey;
+    this.requireVerifiedModules = config?.requireVerifiedModules === true;
     if (config?.revocationConfig) {
       this.revocationChecker = new RevocationChecker(config.revocationConfig);
     }
@@ -63,6 +70,10 @@ export class PKIVerifier {
    */
   async verifyModuleSignature(manifest: ModuleManifest): Promise<SignatureVerification> {
     const { signature, id, version } = manifest;
+    const v2 = manifest.signatureVersion === 2;
+    if (!v2 && (this.requireVerifiedModules || manifest.signatureVersion !== undefined)) {
+      return { valid: false, error: 'A version 2 release signature is required' };
+    }
 
     if (!signature || typeof signature !== 'string') {
       this.log.warn('Module has no signature', { moduleId: id, version });
@@ -131,7 +142,12 @@ export class PKIVerifier {
     // Resolve which public key to use for verification:
     // 1. Per-module key stapled by server (manifest.signingPublicKey) — supports multi-developer
     // 2. Global operator key from PKI config (this.publicKey) — single-signer fallback
-    const verifyPublicKey = manifest.signingPublicKey ?? this.publicKey;
+    const verifyPublicKey = (v2 || this.requireVerifiedModules) && this.publicKey
+      ? this.publicKey : manifest.signingPublicKey ?? this.publicKey;
+    if ((v2 || this.requireVerifiedModules) && (!verifyPublicKey || !this.cryptoAdapter ||
+        (!this.publicKey && (!manifest.signingCertFingerprint || manifest.certStatus !== 'valid')))) {
+      return { valid: false, error: 'An active signing certificate or a trusted host key is required' };
+    }
 
     // If CryptoAdapter and a public key are available, perform cryptographic verification
     if (this.cryptoAdapter && verifyPublicKey) {
@@ -139,17 +155,21 @@ export class PKIVerifier {
         // Build the signing payload (must match backend/CLI sign format)
         // The CryptoAdapter.verifySignature uses RSASSA-PKCS1-v1_5 with SHA-256,
         // which internally hashes the data — so pass the raw payload, not a hash.
-        const signingPayload = JSON.stringify({
+        let signedManifest = manifest;
+        const url = manifest.externalTokenFactoryURL;
+        if (v2 && url && !/^https?:\/\//.test(url)) {
+          if (!this.factoryKey) return { valid: false, error: 'Missing factory URL key' };
+          signedManifest = { ...manifest, externalTokenFactoryURL: await this.cryptoAdapter.decrypt(url, this.factoryKey) };
+        }
+        const signingPayload = v2 ? releasePayload(signedManifest) : JSON.stringify({
           id: manifest.id,
           version: manifest.version,
           screens: manifest.screens,
         });
 
-        const isValid = await this.cryptoAdapter.verifySignature(
-          signingPayload,
-          signature,
-          verifyPublicKey,
-        );
+        const isValid = v2
+          ? await this.cryptoAdapter.verifySignature(signingPayload, signature, verifyPublicKey, true)
+          : await this.cryptoAdapter.verifySignature(signingPayload, signature, verifyPublicKey);
 
         if (!isValid) {
           this.log.warn('Module signature cryptographic verification failed', {

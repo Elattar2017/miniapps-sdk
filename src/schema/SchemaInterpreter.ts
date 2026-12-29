@@ -37,7 +37,9 @@ const EXPRESSION_PROPS: ReadonlyArray<keyof SchemaNode> = [
   'value',
   'placeholder',
   'label',
+  'triggerLabel',
   'source',
+  'fallbackSource',
   'alt',
   'emptyMessage',
   'disabled',
@@ -91,7 +93,18 @@ export class SchemaInterpreter implements ISchemaInterpreter {
     const exprContext = this.buildExpressionContext(context);
 
     // 1. Evaluate visibility expression
-    if (node.visible !== undefined) {
+    if (node.type === 'conditional') {
+      const condition = node.condition ?? node.visible;
+      let matches = !condition;
+      if (condition) {
+        try { matches = !!this.expressionEngine.evaluate(condition, exprContext); }
+        catch { matches = false; }
+      }
+      const children = matches ? (node.then ? [node.then] : node.children)
+        : node.else ? [node.else] : undefined;
+      if (!children?.length) return null;
+      node = { ...node, visible: undefined, then: undefined, else: undefined, children };
+    } else if (node.visible !== undefined) {
       try {
         const visible = this.expressionEngine.evaluate(node.visible, exprContext);
         if (!visible) {
@@ -148,6 +161,15 @@ export class SchemaInterpreter implements ISchemaInterpreter {
           styledNode = { ...styledNode, style: { ...currentStyle, textAlign: 'right' } };
         }
       }
+    }
+
+    // Data carousels interpret only the pages requested by FlatList.
+    if(node.type==='carousel' && node.dataSource){
+      const page=node.children?.[0];
+      return React.createElement(Component,{
+        node:styledNode,context,key:node.id ?? 'carousel',
+        renderPage:(item:unknown,index:number)=>page ? this.interpret(page,this.itemContext(context,item,index)) : null,
+      });
     }
 
     // 5. Handle repeater: clone template per data item
@@ -244,21 +266,8 @@ export class SchemaInterpreter implements ISchemaInterpreter {
     }
 
     // 6. Recursively interpret children
-    //    For 'conditional' nodes, Prisma MySQL JSON may move single-child arrays
-    //    into a 'then' field — normalize back to children before rendering.
     let childElements: React.ReactNode = undefined;
-    let effectiveChildren = node.children;
-    const nodeThen = (node as unknown as Record<string, unknown>).then;
-    // For conditional nodes, Prisma MySQL JSON normalization may place the real
-    // content tree in `then` while leaving a stale/empty `children` array.
-    // Always prefer `then` when it exists on conditional nodes.
-    if (nodeThen) {
-      if (node.type === 'conditional') {
-        effectiveChildren = [nodeThen as SchemaNode];
-      } else if (!effectiveChildren || effectiveChildren.length === 0) {
-        effectiveChildren = [nodeThen as SchemaNode];
-      }
-    }
+    const effectiveChildren = node.children?.length ? node.children : node.then ? [node.then] : undefined;
     if (effectiveChildren && effectiveChildren.length > 0) {
       childElements = effectiveChildren
         .map((child, index) => {
@@ -429,6 +438,15 @@ export class SchemaInterpreter implements ISchemaInterpreter {
     return changed ? { ...node, ...updates } : node;
   }
 
+  private itemContext(context:RenderContext,item:unknown,index:number):RenderContext {
+    return {
+      ...context,item,index,
+      onAction:action=>context.onAction(this.expressionEngine.resolveObjectExpressions(
+        action as unknown as Record<string,unknown>,{item,index},
+      ) as unknown as typeof action),
+    };
+  }
+
   /**
    * Handle repeater node: resolve dataSource, then clone template
    * per data item with $item/$index injected into context.
@@ -463,25 +481,9 @@ export class SchemaInterpreter implements ISchemaInterpreter {
     const template = node.template ?? (node.children?.[0] ?? null);
 
     if (template && dataItems.length > 0) {
-      const expressionEngine = this.expressionEngine;
       childElements = dataItems
         .map((item, index) => {
-          // Create a child context with $item and $index.
-          // Wrap onAction so that action configs dispatched from repeater items
-          // have $item/$index references resolved (e.g., update_state value: '$item').
-          const itemContext: RenderContext = {
-            ...context,
-            item,
-            index,
-            onAction: (action) => {
-              const resolved = expressionEngine.resolveObjectExpressions(
-                action as unknown as Record<string, unknown>,
-                { item, index },
-              ) as unknown as typeof action;
-              context.onAction(resolved);
-            },
-          };
-
+          const itemContext=this.itemContext(context,item,index);
           const element = this.interpret(template, itemContext);
           if (element === null) return null;
           return React.cloneElement(element, {

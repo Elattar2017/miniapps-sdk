@@ -134,6 +134,28 @@ describe('AnalyticsCollector', () => {
   });
 
   describe('flush()', () => {
+    it('splits a full buffer into batches supported by the API', async () => {
+      const request = jest.fn().mockResolvedValue({ ok: true, data: { accepted: 500 } });
+      const col = new AnalyticsCollector({ apiProxy: { request } as any });
+      for (let i = 0; i < 1000; i++) col.trackScreenView('demo', 'home');
+      await col.flush();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(col.getScreenViews()).toHaveLength(0);
+    });
+
+    it('retains failed batches and events that arrive during delivery', async () => {
+      const request = jest.fn().mockResolvedValueOnce({ ok: false, status: 503 })
+        .mockResolvedValueOnce({ ok: true, data: { accepted: 1 } });
+      const col = new AnalyticsCollector({ apiProxy: { request } as any });
+      col.trackScreenView('demo', 'home');
+      await col.flush();
+      expect(col.getScreenViews()).toHaveLength(1);
+      const retry = col.flush();
+      col.trackScreenView('demo', 'next');
+      await retry;
+      expect(col.getScreenViews().map(e => e.screenId)).toEqual(['next']);
+    });
+
     it('sends buffered events to apiProxy', async () => {
       const mockRequest = jest.fn().mockResolvedValue({ ok: true, status: 200 });
       const apiProxy = { request: mockRequest } as any;

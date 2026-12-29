@@ -25,7 +25,6 @@ import { RuntimeKernel } from '../kernel/Kernel';
 import { KernelProvider } from '../kernel/KernelContext';
 import { ErrorBoundary } from '../kernel/errors/ErrorBoundary';
 import { ModuleLoader } from '../modules/ModuleLoader';
-import { ModuleCache } from '../modules/ModuleCache';
 import { ModuleRegistry } from '../modules/ModuleRegistry';
 import { AssetResolver } from '../modules/AssetResolver';
 import { SchemaInterpreter } from '../schema/SchemaInterpreter';
@@ -46,6 +45,7 @@ import {
   ConditionalComponent,
   SpacerComponent,
   DividerComponent,
+  InlineBanner,
   BadgeComponent,
   IconComponent,
   LoadingComponent,
@@ -53,6 +53,13 @@ import {
   SelectComponent,
   CheckboxComponent,
   ChartComponent,
+  DocumentViewer,
+  MediaPlayer,
+  CodeDisplay,
+  LocationPicker,
+  Messages,
+  PaymentResult,
+  SignatureCapture,
   FileUploadComponent,
   CameraViewComponent,
   BarcodeScannerComponent,
@@ -68,6 +75,17 @@ import {
   TabNavigatorComponent,
   TabPaneComponent,
   SafeAreaViewComponent,
+  DataRegionComponent,
+  StackComponent,
+  StackLayerComponent,
+  ActionBarComponent,
+  FormComponent,
+  Carousel,
+  SliderField,
+  QuantitySelector,
+  ChoiceField,
+  CollectionView,
+  ComparisonList,
   StepperComponent,
   StepComponent,
   CalendarComponent,
@@ -111,7 +129,7 @@ export interface SDKProviderProps extends KernelConfig {
   children?: React.ReactNode;
 }
 
-/** Component registry builder - registers all 32 built-in components */
+/** Component registry builder - registers built-in components */
 function buildComponentRegistry(): ComponentRegistry {
   const registry = new ComponentRegistry(COMPONENT_SPECS);
 
@@ -122,12 +140,19 @@ function buildComponentRegistry(): ComponentRegistry {
     image: ImageComponent,
     row: RowComponent,
     column: ColumnComponent,
+    data_region: DataRegionComponent,
+    carousel: Carousel,
+    stack: StackComponent,
+    stack_layer: StackLayerComponent,
+    action_bar: ActionBarComponent,
+    form: FormComponent,
     card: CardComponent,
     scroll: ScrollComponent,
     repeater: RepeaterComponent,
     conditional: ConditionalComponent,
     spacer: SpacerComponent,
     divider: DividerComponent,
+    inline_banner: InlineBanner,
     badge: BadgeComponent,
     icon: IconComponent,
     loading: LoadingComponent,
@@ -135,6 +160,13 @@ function buildComponentRegistry(): ComponentRegistry {
     select: SelectComponent,
     checkbox: CheckboxComponent,
     chart: ChartComponent,
+    document_viewer: DocumentViewer,
+    media_player: MediaPlayer,
+    code_display: CodeDisplay,
+    location_picker: LocationPicker,
+    messages: Messages,
+    payment_result: PaymentResult,
+    signature_capture: SignatureCapture,
     file_upload: FileUploadComponent,
     camera_view: CameraViewComponent,
     barcode_scanner: BarcodeScannerComponent,
@@ -151,6 +183,14 @@ function buildComponentRegistry(): ComponentRegistry {
     top_tab_navigator: TabNavigatorComponent,
     tab_pane: TabPaneComponent,
     safe_area_view: SafeAreaViewComponent,
+    slider: SliderField,
+    range_selector: SliderField,
+    quantity_selector: QuantitySelector,
+    segmented_control: ChoiceField,
+    radio_group: ChoiceField,
+    switch: ChoiceField,
+    collection_view: CollectionView,
+    comparison_list: ComparisonList,
     stepper: StepperComponent,
     step: StepComponent,
     calendar: CalendarComponent,
@@ -181,28 +221,21 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
   const configRef = useRef<KernelConfig>(config);
   const navigatorRef = useRef(createSDKNavigator());
 
-  // Create module system instances (stable across renders)
-  const sdkContext = useMemo<SDKContextValue>(() => {
-    const cache = new ModuleCache();
-    const assetResolver = new AssetResolver(config.apiBaseUrl, cache);
-    const loader = new ModuleLoader(config.moduleRegistryUrl ?? config.apiBaseUrl, cache, undefined, undefined, undefined, assetResolver);
-    const registry = new ModuleRegistry();
-    const expressionEngine = new ExpressionEngine();
-    const styleResolver = new StyleResolver();
-    const componentRegistry = buildComponentRegistry();
-    const interpreter = new SchemaInterpreter(componentRegistry, expressionEngine, styleResolver);
-
-    return {
-      moduleLoader: loader,
-      moduleRegistry: registry,
-      schemaInterpreter: interpreter,
-      expressionEngine,
-      assetResolver,
-    };
-  }, [config.apiBaseUrl]);
+  const [sdkContext, setSDKContext] = useState<SDKContextValue | null>(null);
+  const session = useMemo(() => ({}), [
+    config.mapProvider, config.requestForegroundLocation, config.documentViewer, config.mediaPlayer, config.signatureCapture, config.verifyIdentity, config.checkout, config.messaging, config.handoff, config.attachmentHandler, JSON.stringify(config.screenCapabilities), config.authToken, config.tenantId, config.userId, config.apiBaseUrl, config.moduleRegistryUrl,
+    config.subscriberCatalog, config.lazyModules, config.subscription?.tier, config.encryptionKey, config.tokenFactoryEncryptionKey, config.storageNamespace,
+    config.diagnosticsEnabled, config.requireVerifiedModules, config.signingPublicKey, JSON.stringify(config.trustedTokenFactoryUrls),
+  ]);
+  const activeSession = useRef(session);
 
   // Boot the kernel on mount
   useEffect(() => {
+    activeSession.current = session;
+    setSDKContext(null);
+    setKernelState('IDLE');
+    setBootError(null);
+    setSubscriptionProvider(undefined);
     const kernel = new RuntimeKernel();
     kernelRef.current = kernel;
     configRef.current = config;
@@ -222,9 +255,21 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
       zoneCount: Object.keys(config.zones).length,
     });
 
-    kernel
+    const boot = kernel
       .boot(config)
       .then(() => {
+        if (kernelRef.current !== kernel) return;
+        const moduleLoader = kernel.getModuleLoader();
+        const assetResolver = kernel.getAssetResolver();
+        if (!moduleLoader || !assetResolver) throw new Error('Module services unavailable');
+        const expressionEngine = new ExpressionEngine();
+        setSDKContext({
+          moduleLoader,
+          moduleRegistry: kernel.getModuleRegistry(),
+          assetResolver,
+          expressionEngine,
+          schemaInterpreter: new SchemaInterpreter(buildComponentRegistry(), expressionEngine, new StyleResolver()),
+        });
         providerLogger.info('Kernel boot successful');
         setKernelState(kernel.getState());
         setKernelStatus(kernel.getStatus());
@@ -261,6 +306,7 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
         }
       })
       .catch((err: unknown) => {
+        if (kernelRef.current !== kernel) return;
         const message = err instanceof Error ? err.message : String(err);
         providerLogger.error('Kernel boot failed', { error: message });
         setBootError(message);
@@ -270,7 +316,8 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
     // Cleanup on unmount
     return () => {
       emitter.off('kernel_state_change', handleStateChange);
-      kernel.shutdown().catch((err: unknown) => {
+      // A session can change mid-boot. Wait for a shutdown-capable state.
+      boot.then(() => kernel.shutdown()).catch((err: unknown) => {
         providerLogger.error('Kernel shutdown error', {
           error: err instanceof Error ? err.message : String(err),
         });
@@ -278,7 +325,7 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
       kernelRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.authToken, config.tenantId, config.userId, config.apiBaseUrl]);
+  }, [session]);
 
   // Sync host locale prop → i18n singleton (reactive)
   useEffect(() => {
@@ -288,7 +335,7 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
   }, [config.locale]);
 
   // Render loading state during boot
-  if (kernelState !== 'ACTIVE' && kernelState !== 'ERROR') {
+  if (activeSession.current !== session || (kernelState !== 'ERROR' && (kernelState !== 'ACTIVE' || !sdkContext))) {
     return React.createElement(
       SDKView,
       { style: { flex: 1, justifyContent: 'center', alignItems: 'center' } },
@@ -320,13 +367,14 @@ export function SDKProvider({ children, ...config }: SDKProviderProps): React.JS
   }
 
   const kernel = kernelRef.current;
-  if (!kernel) {
+  if (!kernel || !sdkContext) {
     return React.createElement(React.Fragment);
   }
 
   return React.createElement(
     ErrorBoundary,
     {
+      onError: () => kernel.reportFailure('render'),
       fallback: React.createElement(
         SDKView,
         { style: { flex: 1, justifyContent: 'center', alignItems: 'center' } },

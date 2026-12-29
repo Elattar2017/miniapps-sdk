@@ -13,6 +13,7 @@ export {
   SDKView,
   SDKText,
   SDKImage,
+  SDKSwitch,
   SDKTextInput,
   SDKScrollView,
   SDKFlatList,
@@ -132,3 +133,5 @@ export type {
   NativeModuleMap,
   NativeModuleName,
 } from './BridgeAdapter';
+
+export {SDKSlider,type SliderAdapterProps} from './SliderAdapter';

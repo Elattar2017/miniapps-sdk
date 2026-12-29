@@ -1,0 +1,106 @@
+{
+  "id": "booking",
+  "schemaVersion": 2,
+  "title": "Book an appointment",
+  "requiredCapabilities": [
+    "fields.v2",
+    "actions.v2"
+  ],
+  "validation": {
+    "contact": [
+      {
+        "rule": "required"
+      },
+      {
+        "rule": "email"
+      }
+    ],
+    "slot": [
+      {
+        "rule": "required",
+        "message": "Choose a time."
+      }
+    ]
+  },
+  "body": {
+    "type": "column",
+    "gap": 16,
+    "children": [
+      {
+        "type": "text",
+        "value": "Choose a time",
+        "style": {
+          "fontSize": 24,
+          "fontWeight": "700"
+        }
+      },
+      {
+        "type": "select",
+        "id": "slot",
+        "label": "Appointment",
+        "placeholder": "Select a time",
+        "options": [
+          {
+            "label": "09:00",
+            "value": "0900"
+          },
+          {
+            "label": "14:00",
+            "value": "1400"
+          }
+        ]
+      },
+      {
+        "type": "input",
+        "id": "contact",
+        "label": "Contact email",
+        "placeholder": "name@example.com",
+        "keyboardType": "email-address"
+      },
+      {
+        "type": "button",
+        "variant": "primary",
+        "label": "Reserve appointment",
+        "onPress": [
+          {
+            "action": "validate"
+          },
+          {
+            "action": "confirm",
+            "message": "Reserve this appointment?",
+            "onCancel": {
+              "action": "show_toast",
+              "message": "Booking cancelled"
+            }
+          },
+          {
+            "action": "api_submit",
+            "api": "/__sample__/appointments",
+            "method": "POST",
+            "bodyTemplate": {
+              "slot": "$state.slot",
+              "contact": "$state.contact"
+            },
+            "onError": [
+              {
+                "action": "update_state",
+                "key": "slot",
+                "value": null
+              },
+              {
+                "action": "show_toast",
+                "message": "Slot expired. Choose another time.",
+                "toastVariant": "error"
+              }
+            ]
+          },
+          {
+            "action": "show_toast",
+            "message": "Appointment booked",
+            "toastVariant": "success"
+          }
+        ]
+      }
+    ]
+  }
+}

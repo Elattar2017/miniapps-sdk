@@ -121,3 +121,41 @@ describe('TextComponent', () => {
     expect(textContent.length).toBeGreaterThan(0);
   });
 });
+
+it('exposes individual focus targets and rechecks each destination on press',()=>{
+  const {SDKTouchableOpacity}=require('../../../src/adapters');
+  const routes:Record<string,string>={first:'details',second:'help'};
+  const ctx=makeContext({resolveTextLink:name=>routes[name]});
+  const node=makeNode({value:'Read details and help',blocks:[{kind:'paragraph',spans:[
+    {text:'Read ',bold:true},{text:'details',link:'first'},{text:' and '},{text:'help',link:'second'},
+    {text:'unavailable',link:'blocked'},
+  ]}]});
+  let tree!:ReactTestRenderer;
+  act(()=>{tree=create(<TextComponent context={ctx} node={node}/>);});
+  const links=tree.root.findAllByType(SDKTouchableOpacity);
+  expect(links.map(el=>el.props.accessibilityLabel)).toEqual(['details','help']);
+  for(const link of links){
+    expect(link.props.focusable).toBe(true);
+    expect(link.props.accessibilityRole).toBe('link');
+    act(()=>link.props.onPress());
+  }
+  expect(ctx.onAction).toHaveBeenNthCalledWith(1,{action:'navigate',screen:'details'});
+  expect(ctx.onAction).toHaveBeenNthCalledWith(2,{action:'navigate',screen:'help'});
+  delete routes.first;
+  act(()=>links[0].props.onPress());
+  expect(ctx.onAction).toHaveBeenCalledTimes(2);
+  act(()=>tree.unmount());
+});
+
+it('keeps malformed markup and an enclosing press action inert',()=>{
+  const {SDKTouchableOpacity}=require('../../../src/adapters');
+  const ctx=makeContext({resolveTextLink:()=> 'help'});
+  const node=makeNode({value:'Fallback',blocks:[{kind:'paragraph',spans:[{text:'<script>bad()</script>',link:'test'}]}],
+    onPress:{action:'go_back'}});
+  let tree!:ReactTestRenderer;
+  act(()=>{tree=create(<TextComponent node={node} context={ctx}/>);});
+  expect(tree.root.findAllByType(SDKTouchableOpacity)).toHaveLength(0);
+  expect(JSON.stringify(tree.toJSON())).toContain('Fallback');
+  expect(JSON.stringify(tree.toJSON())).not.toContain('<script>');
+  act(()=>tree.unmount());
+});

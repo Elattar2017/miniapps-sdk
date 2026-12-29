@@ -44,6 +44,7 @@ export interface ISchemaInterpreter {
 
 /** Props passed to every schema component */
 export interface SchemaComponentProps {
+  renderPage?: (item:unknown,index:number)=>React.ReactNode;
   node: SchemaNode;
   context: RenderContext;
   children?: React.ReactNode;
@@ -51,6 +52,20 @@ export interface SchemaComponentProps {
 
 /** Render context passed through component tree */
 export interface RenderContext {
+  mapProvider?: import('../schema/location-picker').MapProvider;
+  requestForegroundLocation?: import('../schema/location-picker').ForegroundLocation;
+  documentViewer?: import('../schema/document-viewer').DocumentViewerAdapter;
+  mediaPlayer?: import('../schema/media-player').MediaPlayerAdapter;
+  paymentStatus?: import('../schema/checkout').PaymentStatus;
+  refreshPayment?: () => void;
+  messaging?: import('../schema/messages').MessagingService;
+  signatureCapture?: import('../schema/signature').SignatureAdapter;
+  attachmentHandler?: import('../schema/attachment').AttachmentHandler;
+  resolveTextLink?: (name:string)=>string|undefined;
+  sourceStatus?: Record<string,string>;
+  registerRegion?: (key:string)=>()=>void;
+  reloadSource?: (key:string)=>void;
+  submitBlocked?: boolean;
   tenantId: string;
   moduleId: string;
   screenId: string;
@@ -61,7 +76,9 @@ export interface RenderContext {
   index?: number;
   designTokens: DesignTokens;
   onAction: (action: ActionConfig) => void;
+  rememberConfirmationFocus?: (restore:()=>void)=>void;
   onStateChange: (key: string, value: unknown) => void;
+  onSensitiveChange?: (key: string, value: string) => void;
   validationRules?: Record<string, import('./schema.types').ValidationRule[]>;
   validationErrors?: Record<string, string[]>;
   isRTL?: boolean;
@@ -70,6 +87,8 @@ export interface RenderContext {
   resolveAssetUrl?: (moduleId: string, reference: string) => string | null;
   /** Whether the SDK header is visible (used by safe_area_view to avoid double top padding) */
   headerVisible?: boolean;
+  topBarVisible?: boolean;
+  bottomBarVisible?: boolean;
 }
 
 /** Allowed style properties (security whitelist) */

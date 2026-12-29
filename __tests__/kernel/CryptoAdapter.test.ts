@@ -206,6 +206,11 @@ describe('CryptoAdapter', () => {
   // ---------------------------------------------------------------------------
 
   describe('verifySignature()', () => {
+    it('requires a verifier in strict mode', async () => {
+      const strict = new CryptoAdapter(true);
+      expect(await strict.verifySignature('data', btoa('x'.repeat(64)), 'public-key')).toBe(false);
+    });
+
     it('should return true for valid base64 signature (structural fallback)', async () => {
       const validBase64 = btoa('valid signature content');
       const result = await crypto.verifySignature('data', validBase64, 'public-key');

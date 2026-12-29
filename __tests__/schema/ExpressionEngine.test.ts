@@ -330,3 +330,14 @@ describe('ExpressionEngine', () => {
     });
   });
 });
+
+it('keeps typed direct state values when clock advances during submission',()=>{
+  const engine=new ExpressionEngine();
+  const money={currency:'EGP',minorUnits:'1234',scale:2};
+  let now=0;
+  const clock=jest.spyOn(Date,'now').mockImplementation(()=>now+=100);
+  try {
+    expect(engine.resolveObjectExpressions({price:'$state.amount'},{state:{amount:money}})).toEqual({price:money});
+    expect(()=>engine.evaluate('$state.constructor',{state:{}})).toThrow();
+  } finally {clock.mockRestore();}
+});

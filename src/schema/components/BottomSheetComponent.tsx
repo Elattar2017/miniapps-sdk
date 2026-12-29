@@ -7,6 +7,7 @@
  * Children are wrapped in a ScrollView for automatic overflow scrolling.
  */
 
+import {ActionPanel} from './ActionPanel';
 import React, { useCallback } from 'react';
 import { Dimensions } from 'react-native';
 import {
@@ -47,6 +48,9 @@ export const BottomSheetComponent: React.FC<SchemaComponentProps> = ({
     }
   }, [dismissable, node.onDismiss, context]);
 
+  if (node.presentation === 'menu' || node.presentation === 'dialog') {
+    return <ActionPanel node={node} context={context}>{children}</ActionPanel>;
+  }
   if (!isOpen) {
     return null;
   }

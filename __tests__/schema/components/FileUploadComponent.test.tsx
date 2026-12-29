@@ -120,8 +120,8 @@ describe('FileUploadComponent', () => {
       expect(COMPONENT_SPECS.file_upload.category).toBe('input');
     });
 
-    it('should have 34 total component types registered', () => {
-      expect(Object.keys(COMPONENT_SPECS)).toHaveLength(34);
+    it('registers the upload component exactly once', () => {
+      expect(Object.values(COMPONENT_SPECS).filter(spec => spec.type === 'file_upload')).toHaveLength(1);
     });
   });
 
@@ -188,90 +188,75 @@ describe('FileUploadComponent', () => {
       expect(fileNames.length).toBe(0);
     });
 
-    it('shows file name when file info in context.state', () => {
-      const node = makeNode();
-      const ctx = makeContext({
-        state: { file1: { name: 'report.pdf', size: 1024, type: 'application/pdf' } },
-      });
-      let tree: ReactTestRenderer;
-      act(() => {
-        tree = create(React.createElement(FileUploadComponent, { node, context: ctx }));
-      });
-      const fileNames = tree!.root.findAll((el: any) => el.children?.includes('report.pdf'));
-      expect(fileNames.length).toBeGreaterThan(0);
+    it('disables unsupported hosts and ignores legacy metadata and press actions',()=>{
+      const ctx=makeContext({state:{file1:{name:'secret.pdf',uri:'file:///secret'}}});
+      let tree!:ReactTestRenderer;
+      act(()=>{tree=create(<FileUploadComponent node={makeNode()} context={ctx}/>);});
+      const button=tree.root.findAll(el=>el.props.accessibilityRole==='button')[0];
+      expect(button.props.disabled).toBe(true);
+      act(()=>button.props.onPress());
+      expect(ctx.onAction).not.toHaveBeenCalled();
+      expect(JSON.stringify(tree.toJSON())).not.toContain('secret');
     });
 
-    it('shows formatted file size (e.g., "1.0 KB")', () => {
-      const node = makeNode();
-      const ctx = makeContext({
-        state: { file1: { name: 'report.pdf', size: 1024, type: 'application/pdf' } },
-      });
-      let tree: ReactTestRenderer;
-      act(() => {
-        tree = create(React.createElement(FileUploadComponent, { node, context: ctx }));
-      });
-      const sizeLabels = tree!.root.findAll((el: any) => {
-        if (!el.children) return false;
-        return el.children.some((child: any) => typeof child === 'string' && child.includes('1.0 KB'));
-      });
-      expect(sizeLabels.length).toBeGreaterThan(0);
+    it('retries the same file, emits a single safe completion, and removes the ID',async()=>{
+      const release=jest.fn();
+      const upload=jest.fn().mockRejectedValueOnce(Error('file:///private')).mockResolvedValue('att_ok');
+      const pick=jest.fn().mockResolvedValue({size:22,type:'image/png',upload,release});
+      const ctx=makeContext({attachmentHandler:{pick}});
+      const node=makeNode({bind:'$state.proof',onChange:{action:'go_back'},onError:{action:'go_back'}});
+      let tree!:ReactTestRenderer;
+      const render=()=> <FileUploadComponent node={node} context={ctx}/>;
+      act(()=>{tree=create(render());});
+      const press=(name:string)=>tree.root.findAll(el=>el.props.accessibilityLabel===name)[0].props.onPress();
+      await act(async()=>{await press('Upload Document')});
+      expect(ctx.onAction).toHaveBeenCalledWith(expect.objectContaining({payload:{value:'upload_failed'}}));
+      await act(async()=>{await press('Retry')});
+      expect(pick).toHaveBeenCalledTimes(1);
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ctx.onStateChange).toHaveBeenLastCalledWith('proof','att_ok');
+      expect(ctx.onAction).toHaveBeenCalledTimes(2);
+      expect(ctx.onAction).toHaveBeenLastCalledWith(expect.objectContaining({payload:{value:'att_ok'}}));
+      ctx.state={proof:'att_ok'};
+      act(()=>tree.update(render()));
+      act(()=>press('Remove'));
+      expect(ctx.onStateChange).toHaveBeenLastCalledWith('proof','');
     });
 
-    it('shows file type', () => {
-      const node = makeNode();
-      const ctx = makeContext({
-        state: { file1: { name: 'report.pdf', size: 2048, type: 'application/pdf' } },
-      });
-      let tree: ReactTestRenderer;
-      act(() => {
-        tree = create(React.createElement(FileUploadComponent, { node, context: ctx }));
-      });
-      const typeLabels = tree!.root.findAll((el: any) => {
-        if (!el.children) return false;
-        return el.children.some((child: any) => typeof child === 'string' && child.includes('application/pdf'));
-      });
-      expect(typeLabels.length).toBeGreaterThan(0);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Interaction tests
-  // ---------------------------------------------------------------------------
-
-  describe('interaction', () => {
-    it('calls onAction when pressed', () => {
-      const onAction = jest.fn();
-      const node = makeNode();
-      const ctx = makeContext({ onAction });
-      let tree: ReactTestRenderer;
-      act(() => {
-        tree = create(React.createElement(FileUploadComponent, { node, context: ctx }));
-      });
-
-      const touchables = tree!.root.findAll((el: any) => typeof el.props.onPress === 'function');
-      expect(touchables.length).toBeGreaterThan(0);
-
-      act(() => {
-        touchables[0].props.onPress();
-      });
-      expect(onAction).toHaveBeenCalled();
+    it('aborts an active transfer and ignores late progress and completion',async()=>{
+      let finish!:(id:string)=>void;
+      const upload=jest.fn(()=>new Promise<string>(resolve=>{finish=resolve}));
+      const release=jest.fn();
+      const ctx=makeContext({attachmentHandler:{pick:async()=>({size:1,type:'image/png',upload,release})}});
+      const node=makeNode({onChange:{action:'go_back'}});
+      let tree!:ReactTestRenderer;
+      act(()=>{tree=create(<FileUploadComponent node={node} context={ctx}/>);});
+      const button=()=>tree.root.findAll(el=>el.props.accessibilityRole==='button')[0];
+      await act(async()=>{void button().props.onPress();await Promise.resolve()});
+      const request=(upload.mock.calls as any)[0][0];
+      act(()=>request.onProgress(0.4));
+      expect(JSON.stringify(tree.toJSON())).toContain('40%');
+      act(()=>button().props.onPress());
+      expect(request.signal.aborted).toBe(true);
+      await act(async()=>{request.onProgress(1);finish('att_late')});
+      expect(ctx.onAction).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ctx.onStateChange).toHaveBeenLastCalledWith('file1','');
     });
 
-    it('passes correct action from node.onPress', () => {
-      const onAction = jest.fn();
-      const pressAction = { action: 'file_select' as any, payload: { accept: 'image/*' } };
-      const node = makeNode({ onPress: pressAction });
-      const ctx = makeContext({ onAction });
-      let tree: ReactTestRenderer;
-      act(() => {
-        tree = create(React.createElement(FileUploadComponent, { node, context: ctx }));
-      });
-
-      const touchables = tree!.root.findAll((el: any) => typeof el.props.onPress === 'function');
-      act(() => {
-        touchables[0].props.onPress();
-      });
-      expect(onAction).toHaveBeenCalledWith(pressAction);
+    it.each([[6,'application/pdf','invalid_size'],[1,'text/html','invalid_type'],[1,'image/png','invalid_id']] as const)
+    ('rejects unsafe results for %s bytes of %s',async(size,type,code)=>{
+      const upload=jest.fn().mockResolvedValue('file:///private');
+      const ctx=makeContext({attachmentHandler:{pick:async()=>({size,type,upload})}});
+      const node=makeNode({maxSize:5,onError:{action:'go_back'}});
+      let tree!:ReactTestRenderer;
+      act(()=>{tree=create(<FileUploadComponent node={node} context={ctx}/>);});
+      await act(async()=>{await tree.root.findAll(el=>el.props.accessibilityRole==='button')[0].props.onPress()});
+      expect(ctx.onAction).toHaveBeenCalledWith(expect.objectContaining({payload:{value:code}}));
+      expect(ctx.onStateChange).toHaveBeenCalledTimes(1);
+      expect(ctx.onStateChange).toHaveBeenCalledWith('file1',null);
+      expect(upload).toHaveBeenCalledTimes(code==='invalid_id'?1:0);
     });
   });
 

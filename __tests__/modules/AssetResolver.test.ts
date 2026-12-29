@@ -268,6 +268,24 @@ describe('AssetResolver', () => {
       );
     });
 
+    it('bounds downloads across modules and refreshes changed logical names', async () => {
+      let active = 0;
+      let peak = 0;
+      (global.fetch as jest.Mock).mockImplementation(async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        return { ok: true };
+      });
+      mockCache.get.mockReturnValue({ url: API_BASE + '/uploads/old.png' });
+      const ids = ['one', 'two', 'three'];
+      for (const id of ids) resolver.registerModuleAssets(id, SAMPLE_ASSETS);
+      await Promise.all(ids.map(id => resolver.prefetchModuleAssets(id)));
+      expect(global.fetch).toHaveBeenCalledTimes(9);
+      expect(peak).toBe(4);
+    });
+
     it('should skip already-cached assets', async () => {
       resolver.registerModuleAssets(MODULE_ID, {
         icon: '/uploads/icon.png',

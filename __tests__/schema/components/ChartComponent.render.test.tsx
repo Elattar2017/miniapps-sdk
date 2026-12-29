@@ -285,7 +285,7 @@ describe('ChartComponent - Custom Keys and Defaults', () => {
     act(() => {
       tree = create(React.createElement(ChartComponent, { node, context: ctx }));
     });
-    const barTitle = tree!.root.findAll((el: any) => el.children?.includes('Bar Chart'));
+    const barTitle = tree!.root.findAll((el: any) => el.props.accessibilityLabel === 'bar chart with 1 data points');
     expect(barTitle.length).toBeGreaterThan(0);
     const barFills = findByTestID(tree!.root, 'bar-fill-');
     expect(barFills.length).toBeGreaterThan(0);
@@ -320,7 +320,7 @@ describe('ChartComponent - Styling', () => {
         borderRadius: { default: 8 },
       },
     });
-    const node = makeNode();
+    const node = makeNode({ chartData: [] });
     let tree: ReactTestRenderer;
     act(() => {
       tree = create(React.createElement(ChartComponent, { node, context: ctx }));

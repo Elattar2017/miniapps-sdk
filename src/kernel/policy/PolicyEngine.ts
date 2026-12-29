@@ -11,13 +11,13 @@
  */
 
 import { logger } from '../../utils/logger';
+import { matchesRule } from './matchesRule';
 import { PolicyCache } from './PolicyCache';
 import type {
   IPolicyEngine,
   PolicyRule,
   PolicyContext,
   PolicyDecision,
-  PolicyCondition,
 } from '../../types';
 
 export class PolicyEngine implements IPolicyEngine {
@@ -52,14 +52,13 @@ export class PolicyEngine implements IPolicyEngine {
    * 4. Default deny if no rule matches
    */
   async evaluate(context: PolicyContext): Promise<PolicyDecision> {
-    const rolesKey = context.roles?.slice().sort().join(',') ?? '';
-    const attrsKey = context.attributes ? JSON.stringify(context.attributes) : '';
-    const cacheKey = `${context.resource}:${context.action}:${context.userId}:${rolesKey}:${attrsKey}`;
+    const cacheKey = JSON.stringify([context.resource, context.action, context.userId, context.tenantId,
+      context.moduleId, context.roles?.slice().sort(), context.attributes]);
 
     // Check cache
     const cached = this.cache.get(cacheKey);
     if (cached) {
-      this.log.debug('Policy decision from cache', { cacheKey, allowed: cached.allowed });
+      this.log.debug('Policy decision from cache', { allowed: cached.allowed });
       return cached;
     }
 
@@ -69,7 +68,7 @@ export class PolicyEngine implements IPolicyEngine {
 
     // Evaluate deny rules first
     for (const rule of denyRules) {
-      if (this.matchesRule(rule, context)) {
+      if (matchesRule(rule, context)) {
         const decision: PolicyDecision = {
           allowed: false,
           rule,
@@ -88,7 +87,7 @@ export class PolicyEngine implements IPolicyEngine {
 
     // Evaluate allow rules
     for (const rule of allowRules) {
-      if (this.matchesRule(rule, context)) {
+      if (matchesRule(rule, context)) {
         const decision: PolicyDecision = {
           allowed: true,
           rule,
@@ -132,186 +131,5 @@ export class PolicyEngine implements IPolicyEngine {
    */
   getPolicies(): PolicyRule[] {
     return [...this.policies];
-  }
-
-  /**
-   * Check if a rule matches the given context.
-   * A rule matches if:
-   * 1. The resource matches (exact or wildcard '*')
-   * 2. The action matches (exact or wildcard '*')
-   * 3. All conditions (if any) are satisfied
-   */
-  private matchesRule(rule: PolicyRule, context: PolicyContext): boolean {
-    // Check resource match
-    if (rule.resource !== '*' && rule.resource !== context.resource) {
-      return false;
-    }
-
-    // Check action match
-    if (rule.action !== '*' && rule.action !== context.action) {
-      return false;
-    }
-
-    // Check all conditions
-    if (rule.conditions && rule.conditions.length > 0) {
-      return this.matchesConditions(rule.conditions, context);
-    }
-
-    return true;
-  }
-
-  /**
-   * Evaluate all conditions against the policy context.
-   * All conditions must be satisfied (AND logic).
-   *
-   * Condition fields can reference:
-   * - 'user.roles' => context.roles
-   * - 'user.id' => context.userId
-   * - 'tenant.id' => context.tenantId
-   * - 'module.id' => context.moduleId
-   * - Any key in context.attributes
-   */
-  private matchesConditions(
-    conditions: PolicyCondition[],
-    context: PolicyContext,
-  ): boolean {
-    return conditions.every((condition) => this.evaluateCondition(condition, context));
-  }
-
-  /**
-   * Evaluate a single condition against the context.
-   */
-  private evaluateCondition(condition: PolicyCondition, context: PolicyContext): boolean {
-    const fieldValue = this.resolveField(condition.field, context);
-    const { operator, value: conditionValue } = condition;
-
-    switch (operator) {
-      case 'eq':
-        return fieldValue === conditionValue;
-
-      case 'neq':
-        return fieldValue !== conditionValue;
-
-      case 'in': {
-        if (!Array.isArray(conditionValue)) return false;
-        if (Array.isArray(fieldValue)) {
-          // Check if any item in fieldValue is in conditionValue
-          return fieldValue.some((item) =>
-            (conditionValue as unknown[]).includes(item),
-          );
-        }
-        return (conditionValue as unknown[]).includes(fieldValue);
-      }
-
-      case 'not_in': {
-        if (!Array.isArray(conditionValue)) return true;
-        if (Array.isArray(fieldValue)) {
-          return !fieldValue.some((item) =>
-            (conditionValue as unknown[]).includes(item),
-          );
-        }
-        return !(conditionValue as unknown[]).includes(fieldValue);
-      }
-
-      case 'gt': {
-        if (typeof fieldValue !== 'number' || typeof conditionValue !== 'number') return false;
-        return fieldValue > conditionValue;
-      }
-
-      case 'lt': {
-        if (typeof fieldValue !== 'number' || typeof conditionValue !== 'number') return false;
-        return fieldValue < conditionValue;
-      }
-
-      case 'contains': {
-        if (typeof fieldValue === 'string' && typeof conditionValue === 'string') {
-          return fieldValue.includes(conditionValue);
-        }
-        if (Array.isArray(fieldValue)) {
-          return fieldValue.includes(conditionValue);
-        }
-        return false;
-      }
-
-      case 'gte': {
-        if (typeof fieldValue !== 'number' || typeof conditionValue !== 'number') return false;
-        return fieldValue >= conditionValue;
-      }
-
-      case 'lte': {
-        if (typeof fieldValue !== 'number' || typeof conditionValue !== 'number') return false;
-        return fieldValue <= conditionValue;
-      }
-
-      case 'startsWith': {
-        if (typeof fieldValue !== 'string' || typeof conditionValue !== 'string') return false;
-        return fieldValue.startsWith(conditionValue);
-      }
-
-      case 'endsWith': {
-        if (typeof fieldValue !== 'string' || typeof conditionValue !== 'string') return false;
-        return fieldValue.endsWith(conditionValue);
-      }
-
-      case 'regex': {
-        if (typeof fieldValue !== 'string' || typeof conditionValue !== 'string') return false;
-        if (conditionValue.length > 200) {
-          this.log.warn('Regex pattern too long, rejecting', { length: conditionValue.length });
-          return false;
-        }
-        try {
-          const regex = new RegExp(conditionValue);
-          return regex.test(fieldValue);
-        } catch {
-          this.log.warn('Invalid regex pattern', { pattern: conditionValue });
-          return false;
-        }
-      }
-
-      case 'exists': {
-        return fieldValue !== undefined && fieldValue !== null;
-      }
-
-      case 'not_exists': {
-        return fieldValue === undefined || fieldValue === null;
-      }
-
-      default:
-        this.log.warn(`Unknown policy condition operator: ${String(operator)}`);
-        return false;
-    }
-  }
-
-  /**
-   * Resolve a dotted field path to a value from the policy context.
-   *
-   * Supported field paths:
-   * - 'user.roles' => context.roles
-   * - 'user.id' => context.userId
-   * - 'tenant.id' => context.tenantId
-   * - 'module.id' => context.moduleId
-   * - 'attributes.<key>' => context.attributes[key]
-   * - Direct attribute key => context.attributes[field]
-   */
-  private resolveField(field: string, context: PolicyContext): unknown {
-    switch (field) {
-      case 'user.roles':
-        return context.roles;
-      case 'user.id':
-        return context.userId;
-      case 'tenant.id':
-        return context.tenantId;
-      case 'module.id':
-        return context.moduleId;
-      default: {
-        // Check attributes with 'attributes.' prefix
-        if (field.startsWith('attributes.')) {
-          const attrKey = field.slice('attributes.'.length);
-          return context.attributes?.[attrKey];
-        }
-        // Direct lookup in attributes
-        return context.attributes?.[field];
-      }
-    }
   }
 }

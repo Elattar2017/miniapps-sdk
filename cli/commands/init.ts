@@ -27,6 +27,8 @@ import * as path from 'path';
  * @throws If the target directory already exists or file operations fail
  */
 export async function initCommand(name: string, vendor?: string): Promise<void> {
+  if (!/^[a-z][a-z0-9-]*$/.test(name) || (vendor && !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9-]*)+$/.test(vendor)))
+    throw new Error('Use a lowercase module name and a reverse-domain vendor such as com.example');
   const projectDir = path.resolve(process.cwd(), name);
 
   // Check if directory already exists
@@ -175,6 +177,6 @@ export async function initCommand(name: string, vendor?: string): Promise<void> 
   console.log(`  1. cd ${name}`);
   console.log('  2. Edit manifest.json to configure your module');
   console.log('  3. Edit screens/home.screen.json to build your UI');
-  console.log('  4. Run "sdk validate" to check your module');
-  console.log('  5. Run "sdk preview" to preview your module');
+  console.log('  4. Run "miniapps-sdk validate" to check your module');
+  console.log('  5. Run "miniapps-sdk preview" to preview your module');
 }

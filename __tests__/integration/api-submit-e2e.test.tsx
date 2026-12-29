@@ -226,6 +226,7 @@ describe('api_submit end-to-end integration', () => {
     });
 
     expect(mockApiProxy.request).toHaveBeenCalledWith('/api/register', {
+      moduleId: 'mod1',
       method: 'POST',
       body: expect.objectContaining({ name: 'alice' }),
     });

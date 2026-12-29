@@ -135,3 +135,27 @@ describe('InputComponent', () => {
     expect(input.length).toBeGreaterThan(0);
   });
 });
+
+it('keeps partial money local and formats normalized Arabic money on blur',()=>{
+  const node:SchemaNode={type:'input',id:'price',label:'Price',inputFormat:'currency',currencyCode:'EGP'};
+  const context=makeContext({locale:'ar'});
+  let tree!:ReactTestRenderer;
+  const render=()=>React.createElement(InputComponent,{node,context});
+  act(()=>{tree=create(render());});
+  const input=()=>tree.root.findAll(el=>typeof el.props.onChangeText==='function')[0].props;
+  function type(text:string){
+    act(()=>{
+      input().onChangeText(text);
+      context.state.price=(context.onStateChange as jest.Mock).mock.calls.slice(-1)[0][1];
+      tree.update(render());
+    });
+  }
+  type('١٢٫');
+  expect(context.state.price).toBeNull();
+  expect(input().value).toBe('١٢٫');
+  type('١٢٫٣');
+  expect(context.state.price).toEqual({currency:'EGP',minorUnits:'1230',scale:2});
+  act(()=>input().onBlur());
+  expect(input().value).toBe('١٢٫٣٠');
+  act(()=>tree.unmount());
+});
